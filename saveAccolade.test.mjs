@@ -46,3 +46,10 @@ test("typed names match the staff list; others are kept without an email", () =>
     [{ name: "Ana Diaz", email: "ana@setty.com" }, { name: "Pat Client", email: "" }]);
   assert.deepEqual(accoladeResolvePeople("", staff), []);
 });
+
+test("the Save button is not a .btn-quick (those are rewired to copy templates)", () => {
+  const html = readFileSync(new URL("./taskpane.html", import.meta.url), "utf8");
+  const tag = html.match(/<button[^>]*id="accoladeSave"[^>]*>/);
+  assert.ok(tag, "accoladeSave button not found");
+  assert.doesNotMatch(tag[0], /\bbtn-quick\b/);
+});
