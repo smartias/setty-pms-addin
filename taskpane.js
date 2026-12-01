@@ -2819,7 +2819,15 @@ async function saveProjectEmailRow(projectId, emailRecord, savedToSharePoint, co
   }
   // Keep the filed-email metadata cache in step with this insert so the
   // saved-indicator, chips and auto-save dedup gate see the new record
-  // without a round-trip.
+  // without a round-trip. If this project's cache was never loaded (its fetch
+  // failed, or the save came from a flow that does not warm it), load it now:
+  // the pane used to fall back to the project's inline list to find the email
+  // it had just saved, and that list no longer exists.
+  const _metaCache = _projEmailMetaCache.get(projectId);
+  if (!_metaCache || !_metaCache.rows) {
+    try { await ensureProjectEmailMeta(projectId, { force: true }); } catch {}
+    return;
+  }
   _recordEmailMetaLocal(projectId, {
     id: emailRecord.id,
     msgId: emailRecord.msgId,

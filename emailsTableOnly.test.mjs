@@ -36,3 +36,11 @@ test("the email insert refuses a record with no message id and accepts a duplica
   assert.match(body, /pms_project_emails_project_msg_uniq/);
   assert.match(body, /return \{ duplicate: true \}/);
 });
+
+test("after an insert the pane can find the email even when the cache was cold", () => {
+  const a = code.indexOf("async function saveProjectEmailRow(");
+  const body = code.slice(a, code.indexOf("\nasync function ", a + 10) > 0 ? code.indexOf("\nasync function ", a + 10) : a + 6000);
+  const cold = body.indexOf("if (!_metaCache || !_metaCache.rows)");
+  assert.ok(cold > 0, "no cold-cache branch");
+  assert.match(body.slice(cold, cold + 200), /ensureProjectEmailMeta\(projectId, \{ force: true \}\)/);
+});
