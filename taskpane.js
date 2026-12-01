@@ -4203,6 +4203,7 @@ function renderJobcard(project) {
 
 function setSelectedProject(project, persistForEmail = false) {
   selectedProject = project || null;
+  try { refreshAccoladeMeta(); } catch {}   // the open accolade form shows the project it will save with
   // Hide phase-inappropriate logging buttons (Log as RFI / Submittal) when
   // the project isn't in CA. Runs every time the selection changes so a
   // status update in PMS naturally flows through on the next selection.
@@ -14510,6 +14511,60 @@ function accoladeResolvePeople(text, staff) {
   return out.slice(0, 25);
 }
 
+// Webmail domains say nothing about a company, so a sender on one is matched
+// to a client only by their exact address.
+const ACCOLADE_PUBLIC_DOMAINS = new Set(["gmail.com", "yahoo.com", "hotmail.com", "outlook.com", "live.com", "aol.com", "icloud.com", "msn.com", "comcast.net", "verizon.net"]);
+
+// The sender's company, from the PMS client list: the client that has this
+// exact address as a contact, else (company domains only) the client with a
+// contact at the same domain. "" when nothing matches or the sender is Setty.
+function accoladeSenderCompany(email, clients) {
+  const e = String(email || "").trim().toLowerCase();
+  if (!e.includes("@")) return "";
+  const domain = e.split("@")[1];
+  if (domain === "setty.com") return "";
+  const has = (c, test) => (c?.contacts || []).some(ct => test(String(ct?.email || "").trim().toLowerCase()));
+  const exact = (clients || []).find(c => has(c, x => x === e));
+  if (exact) return String(exact.name || "").trim();
+  if (ACCOLADE_PUBLIC_DOMAINS.has(domain)) return "";
+  const byDomain = (clients || []).find(c => has(c, x => x.endsWith("@" + domain)));
+  return byDomain ? String(byDomain.name || "").trim() : "";
+}
+
+// What the accolade will record as its source and project, for the two lines
+// shown above the form. Same values saveAccolade sends.
+function accoladeMeta(from, project, clients) {
+  const email = String(from?.emailAddress || "").trim().toLowerCase();
+  const name = String(from?.displayName || "").trim() || email;
+  const internal = /@setty\.com$/.test(email);
+  const company = internal ? "" : accoladeSenderCompany(email, clients);
+  return {
+    internal,
+    fromName: name,
+    company,
+    projectNumber: project?.projectNumber || "",
+    projectName: project?.name || "",
+  };
+}
+
+function refreshAccoladeMeta() {
+  const el = document.getElementById("accoladeMeta");
+  const form = document.getElementById("accoladeForm");
+  if (!el || !form || form.style.display === "none") return;
+  const m = accoladeMeta((emailItem || Office.context.mailbox.item)?.from, selectedProject, allClients);
+  el.textContent = "";
+  const line = (label, value, none) => {
+    const div = document.createElement("div");
+    const b = document.createElement("b"); b.textContent = label + ": ";
+    div.appendChild(b);
+    if (value) div.appendChild(document.createTextNode(value));
+    else { const s = document.createElement("span"); s.className = "accolade-none"; s.textContent = none; div.appendChild(s); }
+    el.appendChild(div);
+  };
+  line("From", m.fromName ? m.fromName + (m.company ? ", " + m.company : "") + (m.internal ? " (Setty)" : " (client)") : "", "unknown sender");
+  line("Project", [m.projectNumber, m.projectName].filter(Boolean).join(" — "), "none. Pick the project at the top of the pane to attach it");
+}
+
 function closeAccoladeForm() {
   const form = document.getElementById("accoladeForm");
   if (form) form.style.display = "none";
@@ -14522,6 +14577,7 @@ async function openAccoladeForm() {
   if (form.style.display !== "none") { closeAccoladeForm(); return; }
   form.style.display = "";
   setStatus("accoladeStatus", "", "");
+  refreshAccoladeMeta();
   const item = emailItem || Office.context.mailbox.item;
   const quoteEl = document.getElementById("accoladeQuote");
   const peopleEl = document.getElementById("accoladePeople");
@@ -14558,19 +14614,18 @@ async function saveAccolade() {
   if (quote.length < 3) { setStatus("accoladeStatus", "error", "Add what they said."); return; }
   if (!people.length) { setStatus("accoladeStatus", "error", "Add who earned it."); return; }
   if (!me.email) { setStatus("accoladeStatus", "error", "Couldn't tell who you are. Sign in again and retry."); return; }
-  const fromEmail = String(item?.from?.emailAddress || "").toLowerCase();
-  const internal = /@setty\.com$/.test(fromEmail);
+  const meta = accoladeMeta(item?.from, selectedProject, allClients);
   const created = item?.dateTimeCreated ? new Date(item.dateTimeCreated) : new Date();
   const day = created.getFullYear() + "-" + String(created.getMonth() + 1).padStart(2, "0") + "-" + String(created.getDate()).padStart(2, "0");
   const row = {
-    kind: internal ? "internal" : "client",
+    kind: meta.internal ? "internal" : "client",
     quote,
     recipients: people.map(p => p.name),
     recipient_emails: people.map(p => p.email),
-    from_name: (item?.from?.displayName || "").trim() || null,
-    from_company: null,
-    project_number: selectedProject?.projectNumber || null,
-    project_name: selectedProject?.name || null,
+    from_name: meta.fromName || null,
+    from_company: meta.company || null,
+    project_number: meta.projectNumber || null,
+    project_name: meta.projectName || null,
     received_on: day,
     source: "manual",
     email_thread_key: item?.conversationId || null,
