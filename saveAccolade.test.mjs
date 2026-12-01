@@ -46,3 +46,37 @@ test("typed names match the staff list; others are kept without an email", () =>
     [{ name: "Ana Diaz", email: "ana@setty.com" }, { name: "Pat Client", email: "" }]);
   assert.deepEqual(accoladeResolvePeople("", staff), []);
 });
+
+test("the Save button is not a .btn-quick (those are rewired to copy templates)", () => {
+  const html = readFileSync(new URL("./taskpane.html", import.meta.url), "utf8");
+  const tag = html.match(/<button[^>]*id="accoladeSave"[^>]*>/);
+  assert.ok(tag, "accoladeSave button not found");
+  assert.doesNotMatch(tag[0], /\bbtn-quick\b/);
+});
+
+const src2 = readFileSync(new URL("./taskpane.js", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+const setLine = src2.match(/const ACCOLADE_PUBLIC_DOMAINS = [^\n]+/)[0];
+const code2 = setLine + "\n" + ["accoladeSenderCompany", "accoladeMeta"].map(fn).join("\n") + "\nexport { accoladeSenderCompany, accoladeMeta };";
+const { accoladeSenderCompany, accoladeMeta } =
+  await import("data:text/javascript;base64," + Buffer.from(code2, "utf8").toString("base64"));
+
+const clients = [
+  { name: "Acme Architects", contacts: [{ email: "pat@acme.com" }, { email: "friend@gmail.com" }] },
+  { name: "Beta Builders", contacts: [{ email: "lee@beta.com" }] },
+];
+
+test("the sender's company comes from the client list, exact address first", () => {
+  assert.equal(accoladeSenderCompany("PAT@acme.com", clients), "Acme Architects");
+  assert.equal(accoladeSenderCompany("new.person@beta.com", clients), "Beta Builders");   // same company domain
+  assert.equal(accoladeSenderCompany("friend@gmail.com", clients), "Acme Architects");    // exact address on webmail
+  assert.equal(accoladeSenderCompany("stranger@gmail.com", clients), "");                 // webmail domain alone says nothing
+  assert.equal(accoladeSenderCompany("ana@setty.com", clients), "");
+  assert.equal(accoladeSenderCompany("", clients), "");
+});
+
+test("the From and Project lines show what will be saved", () => {
+  const m = accoladeMeta({ displayName: "Pat Smith", emailAddress: "pat@acme.com" }, { projectNumber: "SAPX1", name: "Tabler" }, clients);
+  assert.deepEqual(m, { internal: false, fromName: "Pat Smith", company: "Acme Architects", projectNumber: "SAPX1", projectName: "Tabler" });
+  const s = accoladeMeta({ displayName: "", emailAddress: "Ana@Setty.com" }, null, clients);
+  assert.deepEqual(s, { internal: true, fromName: "ana@setty.com", company: "", projectNumber: "", projectName: "" });
+});

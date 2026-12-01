@@ -8,7 +8,7 @@
   <meta http-equiv="Pragma" content="no-cache"/>
   <meta http-equiv="Expires" content="0"/>
   <title>Setty PMS</title>
-  <script>window.__appVersion = "2026-11-25-save-as-accolade";</script>
+  <script>window.__appVersion = "2026-12-01-accolade-from-project";</script>
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
   <script src="msal-browser.min.js"></script>
   <!-- Shared suite sign-in (Supabase session layer, served from the setty-pms
@@ -194,7 +194,19 @@
       font: inherit; font-size: 12px; border: 1px solid #ddd; border-radius: 3px;
     }
     #accoladeForm .accolade-hint { color: var(--text-faint); margin-bottom: 6px; }
+    #accoladeMeta { margin: 0 0 8px; font-size: 11px; color: var(--text-soft); line-height: 1.5; }
+    #accoladeMeta b { color: var(--text); font-weight: 600; }
+    #accoladeMeta .accolade-none { color: var(--text-faint); font-style: italic; }
     #accoladeForm .accolade-row { display: flex; gap: 10px; align-items: center; margin-bottom: 6px; }
+    /* Looks like .btn-quick but must NOT be one: setupEventListeners turns every
+       .btn-quick into a copy-a-template button, which silently replaced Save. */
+    .btn-accolade {
+      background: var(--surface); border: 1px solid var(--border); color: var(--text);
+      font-size: 11px; padding: 6px 8px; border-radius: 4px; cursor: pointer;
+      line-height: 1.2; min-height: 28px; font-family: inherit;
+    }
+    .btn-accolade:hover:not(:disabled) { background: var(--surface-2); border-color: var(--primary); }
+    .btn-accolade:disabled { opacity: 0.5; cursor: not-allowed; }
     /* Version footer — faint, out of the way; hover for version, 5x click for credits */
     #versionFooter {
       margin-top: 14px;
@@ -1339,13 +1351,14 @@
     <button type="button" id="accoladeToggle" class="accolade-link" title="Put the praise in this email on the Accolade-O-Meter wall">🏆 Save as accolade</button>
     <div id="accoladeForm" style="display:none">
       <div class="accolade-hint">Trim it to the part worth celebrating. The people named get an email.</div>
+      <div id="accoladeMeta"></div>
       <label for="accoladeQuote">What they said</label>
       <textarea id="accoladeQuote" rows="4" maxlength="2000"></textarea>
       <label for="accoladePeople">Who earned it</label>
       <input type="text" id="accoladePeople" list="accoladeStaffList" autocomplete="off" spellcheck="false" placeholder="Names, separated by commas" />
       <datalist id="accoladeStaffList"></datalist>
       <div class="accolade-row">
-        <button type="button" id="accoladeSave" class="btn-quick">Save to the wall</button>
+        <button type="button" id="accoladeSave" class="btn-accolade">Save to the wall</button>
         <button type="button" id="accoladeCancel" class="accolade-link">Cancel</button>
       </div>
       <div id="accoladeStatus" class="status-msg"></div>
