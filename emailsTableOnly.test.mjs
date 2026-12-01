@@ -44,3 +44,10 @@ test("after an insert the pane can find the email even when the cache was cold",
   assert.ok(cold > 0, "no cold-cache branch");
   assert.match(body.slice(cold, cold + 200), /ensureProjectEmailMeta\(projectId, \{ force: true \}\)/);
 });
+
+test("every path that files an email with attachments records their names", () => {
+  // The sweep and the sent-replies backfill used to save attachmentNames: []
+  // next to hasAttachments: true, which hid those emails from attachment-name search.
+  assert.doesNotMatch(code, /hasAttachments:[^\n]*attachmentNames:\s*\[\]/, "a filing path saves an empty attachment list");
+  assert.equal((code.match(/attachmentNamesForMessageId\(/g) || []).length, 3, "the helper and its two callers");
+});
