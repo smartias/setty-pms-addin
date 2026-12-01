@@ -67,3 +67,19 @@ test("the record-only save pins the email and project before its first wait", ()
   assert.match(body, /getAttachmentNamesOnly\(snapItem, token\)/);
   assert.match(body, /getEmailDateReliable\(snapItem\)/);
 });
+
+test("the attachment-name backfill only writes what it read, and never skips a refused write", () => {
+  const a = code.indexOf("async function backfillAttachmentNames(");
+  const body = code.slice(a, code.indexOf("\nasync function getOfficeFileAttachments(", a));
+  assert.match(body, /await settyAuthReady;\s*\n\s*if \(!_settyAuth\.isSignedIn\(\)\) return;/, "skips when signed out of the PMS");
+  assert.match(body, /saved_by=ilike\./, "only the rows this person filed");
+  assert.match(body, /Prefer: "return=representation"/);
+  assert.match(body, /if \(!Array\.isArray\(back\) \|\| !back\.length\) throw new Error/, "a write that changed nothing stops the run");
+  // The cursor moves only after a confirmed write, or for an email the mailbox no longer has.
+  const confirmed = body.indexOf("tel.detail.updated++;");
+  assert.ok(confirmed > 0 && body.indexOf("st.cursor = r.record_id;", confirmed) > confirmed);
+  // The facts helper throws on a failed Graph read (no catch turning it into "no attachments").
+  const f = code.indexOf("async function _attachmentFactsForGraphId(");
+  assert.doesNotMatch(code.slice(f, code.indexOf("\n}", f)), /catch/);
+  assert.match(code, /void renderResponseWatchlist\(\);\s*\n\s*scheduleAttachmentNameBackfill\(\);/);
+});

@@ -148,6 +148,7 @@ Office.onReady(async (info) => {
       await onSignedIn();
       // Surface the response watchlist once projects are loaded.
       void renderResponseWatchlist();
+      scheduleAttachmentNameBackfill();
       const sweepBlock = document.getElementById("sweepBlock");
       if (sweepBlock) sweepBlock.style.display = "block";
     } else {
@@ -8294,6 +8295,117 @@ async function attachmentNamesForMessageId(base, graphId, token) {
   } catch (e) {
     console.warn("Graph attachment list failed:", e?.message || e);
     return [];
+  }
+}
+
+// ── ATTACHMENT-NAME BACKFILL (2026-12-01) ─────────────────────────────────────
+// Until 2026-12-01 the sweep and the sent-replies backfill filed emails with
+// has_attachments true and no attachment names: 3,495 rows, all record-only,
+// so the connector could not find an email by its attachment. Only the mailbox
+// that filed an email can read it again, so each person's pane fills in its
+// own rows (saved_by), quietly, a batch at a time, at most every few hours.
+// The rows are walked in record_id order with a cursor in localStorage, so an
+// email no longer in the mailbox is passed over instead of retried each run;
+// the cursor starts again from the top a week after a walk finishes.
+const ATTNAME_BACKFILL_KEY = "pms_attname_backfill_v1";
+const ATTNAME_BACKFILL_EVERY_MS = 6 * 3600 * 1000;
+const ATTNAME_BACKFILL_RESTART_MS = 7 * 24 * 3600 * 1000;
+const ATTNAME_BACKFILL_BATCH = 200;
+const ATTNAME_BACKFILL_BUDGET_MS = 4 * 60 * 1000;
+let _attNameBackfillRunning = false;
+
+function _attNameBackfillState() {
+  try { return JSON.parse(localStorage.getItem(ATTNAME_BACKFILL_KEY) || "{}") || {}; } catch { return {}; }
+}
+function _attNameBackfillSave(st) {
+  try { localStorage.setItem(ATTNAME_BACKFILL_KEY, JSON.stringify(st)); } catch {}
+}
+// Graph's $filter on internetMessageId: the value is quoted, and a quote inside
+// it is doubled. Returns the Graph id, or null when the mailbox has no copy.
+async function _graphIdForInternetMessageId(internetId, token) {
+  const q = "internetMessageId eq '" + String(internetId).replace(/'/g, "''") + "'";
+  const data = await graphFetch("GET", "/me/messages?$filter=" + encodeURIComponent(q) + "&$select=id&$top=1",
+    null, token, { timeoutMs: 30000 });
+  return data?.value?.[0]?.id || null;
+}
+// The names to store and whether the email has any real attachment. Unlike
+// attachmentNamesForMessageId this throws on a Graph failure, so a failed read
+// is never saved as "no attachments".
+async function _attachmentFactsForGraphId(graphId, token) {
+  const data = await graphFetch("GET", "/me/messages/" + graphId + "/attachments?$select=name,isInline&$top=100",
+    null, token, { timeoutMs: 30000 });
+  const real = (data?.value || []).filter(a => !a.isInline);
+  return {
+    names: real.filter(a => a["@odata.type"] === "#microsoft.graph.fileAttachment").map(a => a.name).filter(Boolean),
+    any: real.length > 0,
+  };
+}
+function scheduleAttachmentNameBackfill(delayMs = 45000) {
+  setTimeout(() => { void backfillAttachmentNames(); }, delayMs);
+}
+async function backfillAttachmentNames() {
+  const me = (_getCurrentUserEmail() || "").trim();
+  if (!me || _attNameBackfillRunning) return;
+  // Signed out of the PMS, an update is silently refused by row security (no
+  // error, no row changed), which would walk the cursor past every email.
+  await settyAuthReady;
+  if (!_settyAuth.isSignedIn()) return;
+  const st = _attNameBackfillState();
+  if (st.user && st.user.toLowerCase() !== me.toLowerCase()) { st.cursor = ""; st.finishedAt = 0; }
+  st.user = me;
+  const now = Date.now();
+  if (st.lastRunAt && now - st.lastRunAt < ATTNAME_BACKFILL_EVERY_MS) return;
+  if (st.finishedAt) {
+    if (now - st.finishedAt < ATTNAME_BACKFILL_RESTART_MS) return;
+    st.cursor = ""; st.finishedAt = 0;
+  }
+  _attNameBackfillRunning = true;
+  st.lastRunAt = now; _attNameBackfillSave(st);
+  const tel = telemetryBegin("attachment-backfill", { detail: { checked: 0, updated: 0, not_in_mailbox: 0 } });
+  let failErr = null;
+  try {
+    const rows = await (async () => {
+      const res = await fetchWithRetry(SUPABASE_URL + "/rest/v1/" + PROJECT_EMAILS_TABLE +
+        "?select=record_id,msg_id&saved_by=ilike." + encodeURIComponent(me.replace(/[%_*]/g, "")) +
+        "&has_attachments=is.true&or=(attachment_names.is.null,attachment_names.eq.%5B%5D)" +
+        (st.cursor ? "&record_id=gt." + encodeURIComponent(st.cursor) : "") +
+        "&order=record_id.asc&limit=" + ATTNAME_BACKFILL_BATCH,
+        { headers: { ...SB_HEADERS } }, { label: "sb attachment backfill list", timeoutMs: 30000 });
+      if (!res.ok) throw new Error("Supabase " + res.status + ": " + (await res.text()).slice(0, 200));
+      return res.json();
+    })();
+    if (!rows.length) { st.finishedAt = Date.now(); return; }
+    const token = await getToken();
+    for (const r of rows) {
+      if (Date.now() - now > ATTNAME_BACKFILL_BUDGET_MS) break;
+      tel.detail.checked++;
+      const id = String(r.msg_id || "");
+      let graphId = null;
+      if (id.startsWith("<")) graphId = await _graphIdForInternetMessageId(id, token);
+      if (!graphId) { tel.detail.not_in_mailbox++; st.cursor = r.record_id; continue; }
+      const facts = await _attachmentFactsForGraphId(graphId, token);
+      const res = await fetchWithRetry(SUPABASE_URL + "/rest/v1/" + PROJECT_EMAILS_TABLE +
+        "?record_id=eq." + encodeURIComponent(r.record_id) + "&has_attachments=is.true", {
+        method: "PATCH",
+        headers: { ...SB_HEADERS, Prefer: "return=representation" },
+        body: JSON.stringify({ attachment_names: facts.names, has_attachments: facts.any }),
+      }, { label: "sb attachment backfill save", timeoutMs: 30000 });
+      if (!res.ok) throw new Error("Supabase " + res.status + ": " + (await res.text()).slice(0, 200));
+      // No row back means the write was refused or the row changed under us:
+      // stop here, cursor unmoved, rather than pass the email over.
+      const back = await res.json().catch(() => []);
+      if (!Array.isArray(back) || !back.length) throw new Error("the update changed no row (" + r.record_id + ")");
+      tel.detail.updated++;
+      st.cursor = r.record_id;
+    }
+    if (rows.length < ATTNAME_BACKFILL_BATCH && st.cursor === rows[rows.length - 1].record_id) st.finishedAt = Date.now();
+  } catch (e) {
+    failErr = e;
+    console.warn("[attachment-backfill] stopped:", e?.message || e);
+  } finally {
+    _attNameBackfillSave(st);
+    _attNameBackfillRunning = false;
+    telemetryEnd(tel, failErr ? "failed" : "success", failErr);
   }
 }
 
