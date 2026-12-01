@@ -1119,7 +1119,7 @@ const SUB_OPEN_STATUSES = new Set(["Received", "Under Review", "Pending Sub Revi
 // the artifact's links[] array to reference the email record.
 //
 // linkValue is the encoded dropdown value: "rfi:<id>" or "sub:<id>" or "".
-// emailRecord is the email object that was just persisted to project.emails
+// emailRecord is the email object that was just persisted to pms_project_emails
 // (we need its id for the bidirectional cross-link).
 // snapItem is the captured Office mailbox item (required by the attachment
 // upload path to avoid item-switch races).
@@ -2399,9 +2399,8 @@ async function _loadProjectsInner() {
     // page, so a transient error still lands in the catch below and falls back.
     // pms_projects_slim = pms_projects minus the inline project.emails[] array
     // (~1/3 of the wire size and growing with every filed email). Filed-email
-    // reads come from pms_project_emails via ensureProjectEmailMeta; save
-    // flows still re-fetch the FULL row (fetchFreshProjectV2) so email-append
-    // mutators always merge against the complete inline array.
+    // reads and writes go to pms_project_emails (ensureProjectEmailMeta,
+    // saveProjectEmailRow); save flows re-fetch the same slim row.
     const [pRows, cRows] = await Promise.all([
       sbFetchAllRows("pms_projects_slim?select=id,project,version,team&order=id.asc", "sb loadProjects v2 projects"),
       sbFetchAllRows("pms_clients?select=client&order=id.asc", "sb loadProjects v2 clients"),
@@ -2538,7 +2537,10 @@ class AddinConflictError extends Error {
 const _projectVersionCache = new Map();
 
 async function fetchFreshProjectV2(projectId) {
-  const url = SUPABASE_URL + "/rest/v1/pms_projects?id=eq." + encodeURIComponent(projectId) + "&select=project,version";
+  // pms_projects_slim is the same row without the retired inline emails[] list
+  // (up to 1.4 MB on a busy project). Nothing here reads or writes that list any
+  // more: filed emails live only in pms_project_emails.
+  const url = SUPABASE_URL + "/rest/v1/pms_projects_slim?id=eq." + encodeURIComponent(projectId) + "&select=project,version";
   const res = await fetchWithRetry(url, { headers: SB_HEADERS }, { label: "sb fetchFreshProject", timeoutMs: 45000 });
   if (!res.ok) throw new Error("pms_projects GET HTTP " + res.status);
   const rows = await res.json();
@@ -2550,10 +2552,10 @@ async function fetchFreshProjectV2(projectId) {
 // Canonical JSON for value-equality across a Postgres jsonb round-trip (jsonb
 // normalizes key order, so plain stringify comparison would false-negative).
 // Mirrors JSON.stringify semantics: undefined-valued keys are dropped.
-// The DB trigger rewrites project.emails on every save (restores the archive
-// when the key is absent — slim-loaded saves — and strips heavy bodies when
-// present), so the stored blob's emails NEVER byte-match what we sent. Any
-// equality check against a fresh fetch must compare everything EXCEPT emails.
+// project.emails is retired: filed emails live only in pms_project_emails, the
+// add-in neither reads nor sends the list, and a DB trigger drops the key from
+// any save that still carries one (an older pane, the legacy path). Saves and
+// equality checks against a fresh fetch therefore use everything EXCEPT emails.
 function _projectMinusEmails(p) {
   if (!p || typeof p !== "object") return p;
   const copy = { ...p };
@@ -2575,7 +2577,8 @@ async function saveProjectRowV2(project, expectedVersion) {
     method: "PATCH",
     headers: { ...SB_HEADERS, "Prefer": "return=representation" },
     body: JSON.stringify({
-      project,
+      // Never send an emails[] list: the add-in stopped keeping one (2026-12-01).
+      project: _projectMinusEmails(project),
       version: expectedVersion + 1,
       updated_at: new Date().toISOString(),
     }),
@@ -2751,8 +2754,19 @@ async function applyLocalChangeAndSave(projectId, mutateProject) {
   // Pre-migration: legacy path is still authoritative
   return legacyApplyLocalChangeAndSave(projectId, mutateProject);
 }
+// This insert IS the save: since 2026-12-01 a filed email is recorded only in
+// pms_project_emails (the project row no longer carries an emails[] list).
+// Returns { duplicate: true } when this email is already filed to this project
+// (someone else, or another pane, got there first), which is a success.
 async function saveProjectEmailRow(projectId, emailRecord, savedToSharePoint, conversationId) {
-  if (!projectId || !emailRecord?.msgId) return;
+  // No id means no row, and no row now means nothing was filed. This used to
+  // return quietly because the inline list still held the email.
+  if (!projectId || !emailRecord?.msgId) {
+    throw new Error("This email has no message id yet (an unsent draft?), so it can't be filed to the project.");
+  }
+  // A signed-out token does not error on its own in every case; say why.
+  await settyAuthReady;
+  if (_signedOutForSaves()) throw new Error(SIGNED_OUT_SAVE_MSG);
   // Phase 6 dual-write: write both slim index fields AND new body/metadata
   // columns. Some fields (to/cc/preview/hasAttachments/attachmentNames/savedBy)
   // are not yet captured upstream in the add-in's emailRecord — they default
@@ -2785,11 +2799,8 @@ async function saveProjectEmailRow(projectId, emailRecord, savedToSharePoint, co
     has_attachments: !!emailRecord.hasAttachments,
     attachment_names: emailRecord.attachmentNames || [],
   };
-  // Throws on failure (caller catches and surfaces a warning). Previously this
-  // silently console.warn'd and returned, so users had no idea their email
-  // was missing from the search index. The email is still in the project
-  // record (saved by applyLocalChangeAndSave above), just not indexed for
-  // PMS-side search until a re-save.
+  // Throws on failure: there is no second copy anywhere, so a failed insert
+  // means the email was NOT filed and the caller must say so.
   const res = await fetchWithRetry(SUPABASE_URL + "/rest/v1/" + PROJECT_EMAILS_TABLE, {
     method: "POST",
     headers: { ...SB_HEADERS, Prefer: "return=minimal" },
@@ -2797,11 +2808,26 @@ async function saveProjectEmailRow(projectId, emailRecord, savedToSharePoint, co
   }, { label: "sb project_emails insert", timeoutMs: 45000 });
   if (!res.ok) {
     const errText = await res.text();
+    // (project_id, msg_id) is unique. A clash means the email is already filed
+    // here; the old inline list was deduplicated before saving, the table says
+    // so with a 409. Refresh the cache so the pane shows the existing record.
+    if (res.status === 409 && /pms_project_emails_project_msg_uniq/.test(errText)) {
+      try { await ensureProjectEmailMeta(projectId, { force: true }); } catch {}
+      return { duplicate: true };
+    }
     throw new Error("pms_project_emails POST HTTP " + res.status + ": " + errText.slice(0, 150));
   }
   // Keep the filed-email metadata cache in step with this insert so the
   // saved-indicator, chips and auto-save dedup gate see the new record
-  // without a round-trip.
+  // without a round-trip. If this project's cache was never loaded (its fetch
+  // failed, or the save came from a flow that does not warm it), load it now:
+  // the pane used to fall back to the project's inline list to find the email
+  // it had just saved, and that list no longer exists.
+  const _metaCache = _projEmailMetaCache.get(projectId);
+  if (!_metaCache || !_metaCache.rows) {
+    try { await ensureProjectEmailMeta(projectId, { force: true }); } catch {}
+    return;
+  }
   _recordEmailMetaLocal(projectId, {
     id: emailRecord.id,
     msgId: emailRecord.msgId,
@@ -2850,8 +2876,7 @@ function _mapEmailMetaRow(r) {
 }
 
 // Sync accessor used by render-path code. Serves the warmed cache; falls back
-// to the inline array (still populated on the legacy pms_data path, and on
-// any project object refreshed via the full-row fetchFreshProjectV2).
+// to an inline array only on the legacy pms_data path (pre-V2 safety net).
 function _emailRowsFor(project) {
   if (!project) return [];
   const c = _projEmailMetaCache.get(project.id);
@@ -4043,16 +4068,14 @@ function hideUntagPrompt() {
   if (area) { area.style.display = "none"; area.innerHTML = ""; }
 }
 
-// Deletes exactly what the quiet auto-save created: the inline project.emails[]
-// entry and the pms_project_emails index row for (projectId, msgId). SharePoint
-// artifacts are never touched — only the explicit Save-to-SharePoint flow
-// creates those, and it is not part of auto-filing.
+// Deletes exactly what the quiet auto-save created: the pms_project_emails row
+// for (projectId, msgId). SharePoint artifacts are never touched — only the
+// explicit Save-to-SharePoint flow creates those, and it is not part of
+// auto-filing.
 async function removeAutoFiledEmail(projectId, msgId) {
-  await applyLocalChangeAndSave(projectId, fresh => {
-    const list = fresh.emails || [];
-    const next = list.filter(e => !(e && e.msgId === msgId));
-    return next.length === list.length ? fresh : { ...fresh, emails: next };
-  });
+  // A signed-out DELETE matches nothing and looks like success; refuse instead.
+  await settyAuthReady;
+  if (_signedOutForSaves()) throw new Error(SIGNED_OUT_SAVE_MSG);
   const res = await fetchWithRetry(SUPABASE_URL + "/rest/v1/" + PROJECT_EMAILS_TABLE +
     "?project_id=eq." + encodeURIComponent(projectId) + "&msg_id=eq." + encodeURIComponent(msgId), {
     method: "DELETE",
@@ -4398,17 +4421,16 @@ async function backfillConversationOutbound(project, conversationId) {
     const tel = telemetryBegin("email-backfill-sent", { project_id: project.id, detail: { messages: records.length } });
     let telErr = null;
     try {
-      await applyLocalChangeAndSave(project.id, fresh => {
-        const have = new Set((fresh.emails || []).map(e => e.msgId).filter(Boolean));
-        const add = records.filter(r => !have.has(r.msgId));
-        return add.length ? { ...fresh, emails: [...(fresh.emails || []), ...add] } : fresh;
-      });
+      let wrote = 0, lastErr = null;
       for (const r of records) {
-        // Index writes are per-row best-effort: one failure shouldn't strand
-        // the rest, and saveProjectEmailRow already patches the meta cache.
-        try { await saveProjectEmailRow(project.id, r, false, conversationId); }
-        catch (e) { console.warn("[backfill] index write failed:", e?.message || e); }
+        // Per-row: one failure shouldn't strand the rest, and
+        // saveProjectEmailRow already patches the meta cache.
+        try { await saveProjectEmailRow(project.id, r, false, conversationId); wrote++; }
+        catch (e) { lastErr = e; console.warn("[backfill] email write failed:", e?.message || e); }
       }
+      // These rows are the only record, so nothing written means nothing was
+      // filed: throw so the guard is dropped and a later open retries.
+      if (!wrote && lastErr) throw lastErr;
     } catch (e) { telErr = e; throw e; }
     finally { _releaseSaveLock(); telemetryEnd(tel, telErr ? "failed" : "success", telErr); }
     console.log("[backfill] filed " + records.length + " sent message(s) from this thread to " + (project.name || project.id));
@@ -5529,12 +5551,6 @@ let _sweepConvoSeen = new Map();
 // _sweepAutoStop is set by the Stop button and checked between pages and batches.
 let _sweepAutoRunning = false;
 let _sweepAutoStop = false;
-// "Run to end" defers its inline project.emails[] writes into this queue (pid -> slim
-// recs) and flushes ONCE per project when the run ends/stops. A per-batch save rewrote
-// each growing project blob and re-fired the slim-email guard trigger over the whole
-// array → row-lock pile-up that wedged the DB on big backfills (2026-06-24). null =
-// sync inline immediately (single Run & file / review-confirm — one batch, no churn).
-let _sweepInlineQueue = null;
 // Dedup datasets (filed msg_ids, thread→project map, sender signal), loaded ONCE
 // per run instead of at the start of every batch. The per-batch reload was both
 // slow (each set is N/1000 sequential paged requests — hundreds of round trips
@@ -5668,8 +5684,8 @@ function stripHtmlToText(html) {
     .replace(/ +/g, " ").replace(/\n +/g, "\n").trim();
 }
 
-// File sweep items to item.projectId: writes the search-index row (with stripped
-// body_text) and dual-writes project.emails[] grouped per project. {filed, failed}.
+// File sweep items to item.projectId: writes the pms_project_emails row (with
+// stripped body_text). {filed, failed}.
 async function sweepFileItems(items, opts = {}) {
   if (!items.length) return { filed: 0, failed: 0 };
   // Read bodies from whatever mailbox each item was SCANNED from (it._src,
@@ -5682,7 +5698,6 @@ async function sweepFileItems(items, opts = {}) {
   const tokenFor = async (shared) => shared
     ? (_sharedTok || (_sharedTok = await getSharedMailToken()))
     : (_ownTok || (_ownTok = await getToken()));
-  const byProject = new Map();
   let filed = 0, failed = 0;
   let done = 0;
   for (const it of items) {
@@ -5722,12 +5737,6 @@ async function sweepFileItems(items, opts = {}) {
         savedToSharePoint: false,
       };
       await saveProjectEmailRow(it.projectId, rec, false, it.convId || null);
-      if (!byProject.has(it.projectId)) byProject.set(it.projectId, []);
-      // Inline copy is slim — bodies live in pms_project_emails (and the guard trigger
-      // strips them anyway), so omit them here to keep the deferred queue + each
-      // project-row write small.
-      const slim = { ...rec }; delete slim.bodyHtmlCompressed; delete slim.bodyText;
-      byProject.get(it.projectId).push(slim);
       filed++;
       // Keep the run-scoped dedup snapshot current (it's no longer reloaded per
       // batch): mark the msg filed, and keep the thread map honest — filing the
@@ -5745,46 +5754,7 @@ async function sweepFileItems(items, opts = {}) {
       failed++;
     }
   }
-  // Keep project.emails[] in sync. During "Run to end" these writes are DEFERRED into
-  // _sweepInlineQueue and flushed ONCE per project when the run ends (see the queue's
-  // declaration) — a per-batch save here rewrote each growing project blob and re-fired
-  // the slim-email guard trigger over the whole array, wedging the DB on big backfills.
-  // Single "Run & file" / review-confirm (queue null) still sync immediately — one batch.
-  if (_sweepInlineQueue) {
-    for (const [pid, recs] of byProject) {
-      const q = _sweepInlineQueue.get(pid) || [];
-      for (const r of recs) q.push(r);
-      _sweepInlineQueue.set(pid, q);
-    }
-  } else {
-    await flushSweepInlineForProjects(byProject);
-  }
   return { filed, failed };
-}
-
-// Apply the per-project inline project.emails[] sync (dedup vs FRESH, one save per
-// project). Used for both immediate saves (single batch) and the deferred end-of-run
-// flush. Retries once on a save conflict; an unrecoverable failure is logged, not
-// thrown — the email is already safe in pms_project_emails, only the slim inline
-// mirror is skipped (it self-heals on the next save to that project).
-async function flushSweepInlineForProjects(byProject) {
-  for (const [pid, recs] of byProject) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        await applyLocalChangeAndSave(pid, (fresh) => {
-          // Dedup against FRESH data, mirroring the DB's (project_id, msg_id) uniqueness,
-          // so the JSON array can't drift even though the table now can't.
-          const have = new Set((fresh.emails || []).map(e => e.msgId).filter(Boolean));
-          const add = recs.filter(r => !r.msgId || !have.has(r.msgId));
-          return add.length ? { ...fresh, emails: [...(fresh.emails || []), ...add] } : fresh;
-        });
-        break;
-      } catch (e) {
-        if (attempt === 0) continue; // transient conflict — applyLocalChangeAndSave re-fetches, retry once
-        console.warn("sweep inline sync failed for", pid, e);
-      }
-    }
-  }
 }
 
 // RUN & FILE — auto-file the confident bucket, queue the ambiguous ones.
@@ -5885,7 +5855,6 @@ async function sweepAutoRunToEnd() {
   if (_sweepAutoRunning) return;
   _sweepAutoRunning = true;
   _sweepAutoStop = false;
-  _sweepInlineQueue = new Map(); // defer inline project.emails[] writes; flush once at run end
   _setSweepAutoUI(true);
   try {
     let res = await sweepRunAndFile(true);   // first batch — fresh scan from the top
@@ -5907,17 +5876,6 @@ async function sweepAutoRunToEnd() {
     const s = document.getElementById("sweepStatus");
     if (s) s.textContent = "✗ " + humanizeError(e);
   } finally {
-    // Flush the deferred inline writes BEFORE releasing the run lock — ONE save per
-    // project for the whole run instead of one per batch (the backfill-wedge fix).
-    // Runs on normal end, Stop, or error; bodies are already safe in pms_project_emails.
-    const queue = _sweepInlineQueue; _sweepInlineQueue = null;
-    if (queue && queue.size) {
-      const s = document.getElementById("sweepStatus");
-      const base = s ? s.textContent : "";
-      if (s) s.textContent = base + "  ·  💾 syncing " + queue.size + " project record(s)…";
-      try { await flushSweepInlineForProjects(queue); } catch (e) { console.warn("inline flush failed", e); }
-      if (s) s.textContent = base;
-    }
     _sweepAutoRunning = false;
     _setSweepAutoUI(false);
     updateSweepMoreBtn();
@@ -8930,14 +8888,9 @@ if (existingRecord) {
       emailRecord.bodyHtmlCompressed = existingRecord.bodyHtmlCompressed || emailRecord.bodyHtmlCompressed;
       emailRecord.bodyHtmlSize = existingRecord.bodyHtmlSize || emailRecord.bodyHtmlSize;
     }
-    // Re-fetch latest projects, then append email to the FRESH copy of this project.
-    // Prevents the add-in from overwriting concurrent PMS edits made during this session.
-    await applyLocalChangeAndSave(selectedProject.id, fresh => {
-      // Replace any existing entry for this email (auto-save may have logged it
-      // already) so the SharePoint URL lands on ONE record instead of duplicating.
-      const others = (fresh.emails || []).filter(e => e.id !== emailRecord.id && e.msgId !== emailRecord.msgId);
-      return { ...fresh, emails: [...others, emailRecord] };
-    });
+    // The pms_project_emails row written below is the email's only record on the
+    // project (the project row itself is not touched), so a failure there is a
+    // failed save, not a search-index hiccup.
     let indexSaveFailed = false;
     let spLinkAttachFailed = false;
     try {
@@ -8953,10 +8906,16 @@ if (existingRecord) {
           sp_folder_url: spFolderUrl || "",
           saved_to_sharepoint: true,
           attachment_names: attachmentNames || [],
-          body_text: emailRecord.bodyText || "",
-          body_html_compressed: emailRecord.bodyHtmlCompressed || null,
-          body_html_size: emailRecord.bodyHtmlSize || 0,
         };
+        // Refresh the stored body only when this pass actually fetched one.
+        // existingRecord comes from the metadata cache and carries no body, so
+        // patching unconditionally blanked a good body whenever Outlook could
+        // not hand the body over on the SharePoint save.
+        if (emailRecord.bodyHtmlSize > 0) {
+          spPatchFields.body_text = emailRecord.bodyText || "";
+          spPatchFields.body_html_compressed = emailRecord.bodyHtmlCompressed || null;
+          spPatchFields.body_html_size = emailRecord.bodyHtmlSize;
+        }
         let matched = await patchEmailSpFieldsByMsg(selectedProject.id, patchMsgId, spPatchFields);
         // A 0-row match means msg_id drifted between the auto-save and now, so the
         // PATCH quietly updated nothing. Retry against the surrogate record_id
@@ -8983,10 +8942,21 @@ if (existingRecord) {
           });
         }
       } else {
-        await saveProjectEmailRow(selectedProject.id, emailRecord, true);
+        const wrote = await saveProjectEmailRow(selectedProject.id, emailRecord, true);
+        if (wrote && wrote.duplicate) {
+          // Filed here since the pane last looked (another person or pane):
+          // attach the SharePoint folder to that row instead.
+          const matched = await patchEmailSpFieldsByMsg(selectedProject.id, emailRecord.msgId, {
+            sp_folder_url: spFolderUrl || "",
+            saved_to_sharepoint: true,
+            attachment_names: attachmentNames || [],
+          });
+          if (matched === 0) spLinkAttachFailed = true;
+          else _patchEmailMetaLocal(selectedProject.id, emailRecord.msgId, { spFolderUrl: spFolderUrl || "", savedToSharePoint: true });
+        }
       }
     } catch (idxErr) {
-      console.warn("project_emails index write failed:", idxErr);
+      console.warn("project_emails write failed:", idxErr);
       indexSaveFailed = true;
     }
     // Optional: if the user picked a "Link to RFI/Sub" target, copy the email
@@ -9008,13 +8978,15 @@ if (existingRecord) {
       warnings.push("⚠ Only " + attCount + "/" + attempted + " attachments uploaded" + (failedNames ? " (failed: " + failedNames + ")" : "") + ".");
     }
     if (lastAttachmentUploadStats?.emailHtmlOk === false) warnings.push("⚠ The copy of the email (email.html) did not upload. Save again to retry.");
-    if (indexSaveFailed) warnings.push("⚠ Email saved to project, but search-index write failed — it may not appear in PMS email searches until you resave or PMS is reloaded.");
+    if (indexSaveFailed) warnings.push("⚠ The files are in SharePoint, but the email was NOT recorded on the project, so it will not show in the PMS. Save again to retry.");
     if (spLinkAttachFailed) warnings.push("⚠ Files are in SharePoint, but the project record link did not attach. Open the folder from the project in PMS, or re-save this email to retry the link.");
 
     const linkSuffix = linkResult.label || "";
     if (attempted > 0 && attCount === 0) {
       const sample = (lastAttachmentUploadStats?.failed || []).slice(0, 2).join("; ");
       setStatus("actionStatus", "error", "Email saved, but 0/" + attempted + " attachments uploaded. " + (sample ? "Failed: " + sample + ". " : "") + "Try saving again — if it keeps failing, check your connection (VPN?)." + (warnings.length ? " " + warnings.join(" ") : "") + linkSuffix);
+    } else if (indexSaveFailed) {
+      setStatus("actionStatus", "error", "Saved to SharePoint" + attMsg + " only. " + warnings.join(" ") + linkSuffix);
     } else if (warnings.length > 0) {
       setStatus("actionStatus", "info", "✓ Saved to SharePoint" + attMsg + " and project record. " + warnings.join(" ") + linkSuffix);
     } else if (attempted === 0) {
@@ -9035,6 +9007,7 @@ if (existingRecord) {
       (attempted > 0 && attCount === 0)            ? "failed" :
       (attempted > 0 && attCount < attempted)      ? "partial" :
       spLinkAttachFailed                           ? "partial" :
+      indexSaveFailed                              ? "partial" :
       "success";
     const filingOutcome = {
       sp_folder_url: spFolderUrl,
@@ -9170,23 +9143,12 @@ async function _doSaveToProjectRecordOnly(quiet = false) {
       savedToSharePoint: false,
     };
     const projAtSave = selectedProject; // pin the target; selectedProject can change during the awaits below
-    await steps.run("saving to the project", () => applyLocalChangeAndSave(projAtSave.id, fresh => {
-      // Dedup against FRESH data, mirroring the DB's (project_id, msg_id)
-      // uniqueness: if this email was filed here since our pane last synced
-      // (another user, or a prior auto-save), don't append a second copy.
-      if ((fresh.emails || []).some(e => e.msgId && e.msgId === emailRecord.msgId)) return fresh;
-      return { ...fresh, emails: [...(fresh.emails || []), emailRecord] };
-    }));
-    let indexSaveFailed = false;
-    try {
-      await steps.run("updating the email index", () => saveProjectEmailRow(projAtSave.id, emailRecord, false));
-    } catch (idxErr) {
-      console.warn("saveProjectEmailRow failed:", idxErr);
-      indexSaveFailed = true;
-    }
+    // One write: the pms_project_emails row is the email's record on the
+    // project. It throws on failure (caught below as a failed save) and reports
+    // an email someone else already filed here as a success.
+    await steps.run("saving to the project", () => saveProjectEmailRow(projAtSave.id, emailRecord, false));
     const warnings = [];
     if (bodyFetchFailed) warnings.push("⚠ Email body could not be retrieved from Outlook.");
-    if (indexSaveFailed) warnings.push("⚠ Search-index write failed — may not appear in PMS email searches until next resave.");
     if (warnings.length > 0) {
       setStatus("actionStatus", "info", "✓ Saved to project record. " + warnings.join(" "));
     } else if (!quiet) {

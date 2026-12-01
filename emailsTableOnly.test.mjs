@@ -1,0 +1,46 @@
+// The project row no longer carries an emails[] list (retired 2026-12-01):
+// a filed email is one row in pms_project_emails. The add-in used to write
+// both, and each extra write re-sent the whole list (up to 1.4 MB) with every
+// save. These checks fail if a dual-write creeps back in.
+//
+//   node --test emailsTableOnly.test.mjs
+
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+const src = readFileSync(new URL("./taskpane.js", import.meta.url), "utf8");
+const code = src.split(/\r?\n/).filter(l => !/^\s*\/\//.test(l)).join("\n");
+
+test("no save writes an emails list into the project", () => {
+  assert.doesNotMatch(code, /\bemails:\s*\[/, "a mutator builds project.emails");
+  assert.doesNotMatch(code, /fresh\.emails/, "a mutator reads the fresh project's emails list");
+});
+
+test("the project save strips any emails key before sending", () => {
+  const a = code.indexOf("async function saveProjectRowV2(");
+  const body = code.slice(a, code.indexOf("\nasync function ", a + 10));
+  assert.match(body, /project:\s*_projectMinusEmails\(project\)/);
+});
+
+test("fresh project reads use the slim view", () => {
+  const a = code.indexOf("async function fetchFreshProjectV2(");
+  const body = code.slice(a, code.indexOf("\n}", a));
+  assert.match(body, /\/rest\/v1\/pms_projects_slim\?id=eq\./);
+});
+
+test("the email insert refuses a record with no message id and accepts a duplicate", () => {
+  const a = code.indexOf("async function saveProjectEmailRow(");
+  const body = code.slice(a, code.indexOf("\nasync function ", a + 10) > 0 ? code.indexOf("\nasync function ", a + 10) : a + 6000);
+  assert.match(body, /throw new Error\("This email has no message id/);
+  assert.match(body, /pms_project_emails_project_msg_uniq/);
+  assert.match(body, /return \{ duplicate: true \}/);
+});
+
+test("after an insert the pane can find the email even when the cache was cold", () => {
+  const a = code.indexOf("async function saveProjectEmailRow(");
+  const body = code.slice(a, code.indexOf("\nasync function ", a + 10) > 0 ? code.indexOf("\nasync function ", a + 10) : a + 6000);
+  const cold = body.indexOf("if (!_metaCache || !_metaCache.rows)");
+  assert.ok(cold > 0, "no cold-cache branch");
+  assert.match(body.slice(cold, cold + 200), /ensureProjectEmailMeta\(projectId, \{ force: true \}\)/);
+});
