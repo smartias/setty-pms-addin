@@ -51,3 +51,19 @@ test("every path that files an email with attachments records their names", () =
   assert.doesNotMatch(code, /hasAttachments:[^\n]*attachmentNames:\s*\[\]/, "a filing path saves an empty attachment list");
   assert.equal((code.match(/attachmentNamesForMessageId\(/g) || []).length, 3, "the helper and its two callers");
 });
+
+test("the record-only save pins the email and project before its first wait", () => {
+  // Reading emailItem / selectedProject after the body fetch crashed on null
+  // when the user had clicked another email (29 auto-logs lost, Nov 13 to Dec 1).
+  const a = code.indexOf("async function _doSaveToProjectRecordOnly(");
+  const body = code.slice(a, code.indexOf("const MEETING_NOTE_CATEGORIES", a));
+  const firstAwait = body.indexOf("await ");
+  assert.ok(body.indexOf("const snapItem = emailItem;") > 0 && body.indexOf("const snapItem = emailItem;") < firstAwait);
+  assert.ok(body.indexOf("const projAtSave = selectedProject;") > 0 && body.indexOf("const projAtSave = selectedProject;") < firstAwait);
+  assert.match(body, /if \(itemContextGeneration !== genAtStart\) return;\s*\n\s*const msgId = getCurrentMessageRecordId\(\);/);
+  const afterPins = body.slice(body.indexOf("const projAtSave = selectedProject;") + 40);
+  assert.doesNotMatch(afterPins, /\bemailItem\.|selectedProject\./, "no live read of the email or project after the pins");
+  assert.match(body, /getEmailBodyHtml\(token, snapItem\)/);
+  assert.match(body, /getAttachmentNamesOnly\(snapItem, token\)/);
+  assert.match(body, /getEmailDateReliable\(snapItem\)/);
+});

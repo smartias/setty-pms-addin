@@ -7066,11 +7066,14 @@ function clearEmailBodyCache() { _emailBodyCache.clear(); }
 // The email's true send date. For ARCHIVED items, emailItem.dateTimeCreated is the
 // archive-copy time (a 2021 email can read as 2023), so prefer the internet "Date:"
 // header — the real send date Outlook shows. Falls back to dateTimeCreated.
-async function getEmailDateReliable() {
+// `itemSnapshot` (optional): the item the caller captured before its awaits,
+// as for getEmailBodyHtml.
+async function getEmailDateReliable(itemSnapshot) {
+  const item = itemSnapshot || emailItem;
   const headerDate = await withTimeout(new Promise(resolve => {
     try {
-      if (!emailItem?.getAllInternetHeadersAsync) return resolve("");
-      emailItem.getAllInternetHeadersAsync(r => {
+      if (!item?.getAllInternetHeadersAsync) return resolve("");
+      item.getAllInternetHeadersAsync(r => {
         if (r.status !== Office.AsyncResultStatus.Succeeded) return resolve("");
         const m = String(r.value || "").match(/^Date:\s*(.+)$/im);
         resolve(m ? m[1].trim() : "");
@@ -7081,7 +7084,7 @@ async function getEmailDateReliable() {
     const d = new Date(headerDate);
     if (!isNaN(d.getTime())) return d.toISOString();
   }
-  return emailItem?.dateTimeCreated || null;
+  return item?.dateTimeCreated || null;
 }
 
 // `itemSnapshot` (optional): the mailbox item captured by the caller before any
@@ -8816,7 +8819,7 @@ if (existingRecord) {
   // Guard against compose-mode appointments where subject is an async object,
   // not a string — a raw object here would blow up the later safeSubject.replace().
   const snapSubject = (typeof snapItem?.subject === "string") ? snapItem.subject : getResolvedItemSubject();
-  const snapDate = await getEmailDateReliable();
+  const snapDate = await getEmailDateReliable(snapItem);
   const snapFromName = snapItem?.from?.displayName || "";
   const snapFromAddr = snapItem?.from?.emailAddress || "";
   // Capture recipients in the same snapshot so an item-switch mid-save can't
@@ -9102,13 +9105,26 @@ async function doSaveToProjectRecordOnly() {
 }
 async function _doSaveToProjectRecordOnly(quiet = false) {
   if (!selectedProject) { if (!quiet) setStatus("actionStatus", "error", "Select a project first."); return; }
+  // Pin the email, the project and the item generation BEFORE any await, as the
+  // SharePoint save does. Both globals change when the user clicks another
+  // email: the body fetch and image embedding can take 25 s, and reading
+  // emailItem.from / selectedProject.id after them crashed on null (29 emails
+  // left unfiled, 2026-11-13 to 12-01) or, on a fast switch, could have saved
+  // one email's body under another's sender and subject.
+  const snapItem = emailItem;
+  const projAtSave = selectedProject;
+  const genAtStart = itemContextGeneration;
+  if (!snapItem) return;
   // Body-only save works regardless of attachments — the visual emphasis (de-emph
   // + caption) is the soft nudge toward SharePoint when attachments exist.
   // No confirm dialog: trust the user's intent, surface the consequence in the
   // post-save card ("3 attachments not filed").
   await ensureInternetMessageId(); // STABLE id before we key/look-up the record
+  // The id is read from the live item. If the user moved on during that header
+  // read, it may be the next email's id: stop, and let the next open log it.
+  if (itemContextGeneration !== genAtStart) return;
   const msgId = getCurrentMessageRecordId();
-  if (findSavedEmailRecord(selectedProject, msgId)) {
+  if (findSavedEmailRecord(projAtSave, msgId)) {
     refreshEmailSavedIndicator();
     return;
   }
@@ -9118,11 +9134,11 @@ async function _doSaveToProjectRecordOnly(quiet = false) {
   let ok = false;
   let failErr = null;
   const steps = _startLogSteps();
-  const tel = telemetryBegin(quiet ? "email-autolog" : "email-record", { project_id: selectedProject.id, msg_id: msgId });
+  const tel = telemetryBegin(quiet ? "email-autolog" : "email-record", { project_id: projAtSave.id, msg_id: msgId });
   try {
     // Phase 3: capture and compress body so PMS can render it without a Graph round-trip.
     const token = await steps.run("signing in to Microsoft", () => getToken());
-    let bodyHtml = await steps.run("reading the email body", () => getEmailBodyHtml(token));
+    let bodyHtml = await steps.run("reading the email body", () => getEmailBodyHtml(token, snapItem));
     const bodyFetchFailed = !bodyHtml || bodyHtml.length === 0;
     // Inline images arrive as cid: refs (bytes live as inline attachments) and
     // don't render in the PMS log — re-embed them as downscaled data: URIs so they
@@ -9142,17 +9158,17 @@ async function _doSaveToProjectRecordOnly(quiet = false) {
     // Sizes explain most slow logs (big inline images ride in the body).
     tel.detail.body_chars = bodyHtml ? bodyHtml.length : 0;
     tel.detail.body_compressed_chars = compressedBody.length;
-    const from = emailItem.from;
-    const to = (emailItem.to || []).map(r => r.emailAddress).filter(Boolean).join(", ");
-    const cc = (emailItem.cc || []).map(r => r.emailAddress).filter(Boolean).join(", ");
+    const from = snapItem.from;
+    const to = (snapItem.to || []).map(r => r.emailAddress).filter(Boolean).join(", ");
+    const cc = (snapItem.cc || []).map(r => r.emailAddress).filter(Boolean).join(", ");
     // Lightweight metadata fetch — names only, no byte download. Tries
     // Office.js first, falls back to Graph if Office.js reports 0 attachments
     // (which it sometimes silently does even when attachments exist).
-    const attachmentNames = await steps.run("listing attachments", () => getAttachmentNamesOnly(emailItem, token));
-    const emailDate = await steps.run("reading the send date", () => getEmailDateReliable());
+    const attachmentNames = await steps.run("listing attachments", () => getAttachmentNamesOnly(snapItem, token));
+    const emailDate = await steps.run("reading the send date", () => getEmailDateReliable(snapItem));
     const emailRecord = {
       id: uid(), msgId,
-      subject: emailItem.subject || "",
+      subject: (typeof snapItem.subject === "string" ? snapItem.subject : "") || "",
       from: from?.displayName || "",
       fromAddress: from?.emailAddress || "",
       to,
@@ -9168,7 +9184,6 @@ async function _doSaveToProjectRecordOnly(quiet = false) {
       savedBy: _getCurrentUserEmail() || "",
       savedToSharePoint: false,
     };
-    const projAtSave = selectedProject; // pin the target; selectedProject can change during the awaits below
     // One write: the pms_project_emails row is the email's record on the
     // project. It throws on failure (caught below as a failed save) and reports
     // an email someone else already filed here as a success.
