@@ -4404,7 +4404,8 @@ async function backfillConversationOutbound(project, conversationId) {
         bodyText: bodyHtml ? stripHtmlToText(bodyHtml) : "",
         bodyHtmlCompressed: bodyHtml ? compressHtmlAddin(bodyHtml) : "",
         bodyHtmlSize: bodyHtml.length,
-        hasAttachments: !!m.hasAttachments, attachmentNames: [],
+        hasAttachments: !!m.hasAttachments,
+        attachmentNames: m.hasAttachments ? await attachmentNamesForMessageId("/me", m.id, token) : [],
         spFolderUrl: "", links: [],
         savedAt: new Date().toISOString(),
         savedBy: _getCurrentUserEmail() || "",
@@ -5732,7 +5733,8 @@ async function sweepFileItems(items, opts = {}) {
         bodyText: bodyHtml ? stripHtmlToText(bodyHtml) : "",
         bodyHtmlCompressed: bodyHtml ? compressHtmlAddin(bodyHtml) : "",
         bodyHtmlSize: bodyHtml.length,
-        hasAttachments: it.hasAttachments, attachmentNames: [],
+        hasAttachments: it.hasAttachments,
+        attachmentNames: it.hasAttachments ? await attachmentNamesForMessageId(base, it.gid, token) : [],
         spFolderUrl: "", links: [],
         savedAt: new Date().toISOString(), savedBy: _getCurrentUserEmail() || "",
         savedToSharePoint: false,
@@ -8267,6 +8269,29 @@ async function getAttachmentNamesOnly(item, token) {
     }
   }
   return [];
+}
+
+// The same list for ANY mailbox message, by its Graph id: what the mailbox sweep
+// and the sent-replies backfill file. Those two paths used to save
+// attachmentNames: [] next to hasAttachments: true, so by 2026-12-01 a quarter
+// of the emails with attachments (3,495 of 15,218) could not be found by an
+// attachment's name. One small request per message that has attachments, names
+// only. Inline images (signature logos, pasted screenshots) are left out, as
+// the Office.js path above leaves them out. Silent on failure: names are
+// metadata, and the email is still filed.
+async function attachmentNamesForMessageId(base, graphId, token) {
+  if (!graphId || !token) return [];
+  try {
+    const data = await graphFetch("GET", (base || "/me") + "/messages/" + graphId +
+      "/attachments?$select=name,isInline&$top=100", null, token, { timeoutMs: 30000 });
+    return (data?.value || [])
+      .filter(a => a["@odata.type"] === "#microsoft.graph.fileAttachment" && !a.isInline)
+      .map(a => a.name)
+      .filter(Boolean);
+  } catch (e) {
+    console.warn("Graph attachment list failed:", e?.message || e);
+    return [];
+  }
 }
 
 async function getOfficeFileAttachments(item) {
