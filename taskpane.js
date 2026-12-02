@@ -2114,7 +2114,7 @@ _settyAuth.mountPill({ label: "🔐 Sign in", onClick: () => _settyAuth.signInPo
 //      drops it to ~15 KB and pushes the quota ceiling out of reach.
 // Cache key bumped to v3 so any stale uncompressed v2 entries are ignored
 // (and overwritten on first save).
-const PROJECTS_CACHE_KEY = "settyPms:addinProjectsCacheV5"; // V5: adds slim directory/POC emails for people-picker badges
+const PROJECTS_CACHE_KEY = "settyPms:addinProjectsCacheV6"; // V6: action-item notes keep body/status/owner/due (V5 showed done items as open)
 const PROJECTS_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24h hard limit; revalidate every open
 
 // Cache-strip strategy v2 (aggressive): keep ONLY the fields the add-in reads
@@ -2183,6 +2183,15 @@ function _stripProjectForCache(p) {
       oneNoteUrl: n.oneNoteUrl,
       actionItem: n.actionItem,
       category: n.category,
+      // Open-action-item chips (refreshOpenActionItemChips) read these. Without
+      // them every cached action item looked open and showed no text. Kept to
+      // action items and truncated so the cache stays small.
+      ...(n.actionItem || n.category === "Action Item" ? {
+        body: String(n.body || "").slice(0, 200),
+        actionStatus: n.actionStatus,
+        actionOwner: n.actionOwner,
+        actionDueDate: n.actionDueDate,
+      } : {}),
     })),
     milestones: (p.milestones || []).map(m => ({
       id: m.id,
