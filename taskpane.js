@@ -8248,6 +8248,20 @@ function toBytesFromBase64(base64) {
 //      the same fallback uploadEmailAndAttachments uses.
 //
 // Silent on failure (returns []) since names are metadata, not data.
+// Signature pictures Outlook attaches as ordinary files ("image001.png",
+// "image.png", "Outlook-hlg1gezs.png"): kept out of an email's recorded
+// attachment names (2026-12-02), because they are on almost every email and
+// say nothing about it. Only the NAME list: the SharePoint save still uploads
+// every file. A real attachment named like this is rare and is the price.
+// The optional " (2)" is uniquifyNames' rename of a second picture with the
+// same name, which the SharePoint save's recorded names carry.
+const SIGNATURE_IMAGE_NAME_RE = /^(image\d{0,4}|outlook-[a-z0-9]{6,12})( \(\d+\))?\.(png|jpe?g|gif|bmp)$/i;
+function isSignatureImageName(name) {
+  return SIGNATURE_IMAGE_NAME_RE.test(String(name || "").trim());
+}
+function withoutSignatureImages(names) {
+  return (names || []).filter(n => n && !isSignatureImageName(n));
+}
 async function getAttachmentNamesOnly(item, token) {
   item = item || emailItem;
   // Try Office.js first
@@ -8265,17 +8279,18 @@ async function getAttachmentNamesOnly(item, token) {
         }
       });
     }), 8000, []);
-    if (officeNames.length > 0) return officeNames;
+    // An email whose only files are signature pictures has none worth naming,
+    // and the Graph fallback below would find the same pictures.
+    if (officeNames.length > 0) return withoutSignatureImages(officeNames);
   }
   // Graph fallback — only if Office.js gave us nothing AND caller provided a token
   if (token && item?.itemId) {
     try {
       const restId = Office.context.mailbox.convertToRestId(item.itemId, Office.MailboxEnums.RestVersion.v2_0);
       const data = await graphFetch("GET", "/me/messages/" + restId + "/attachments?$select=name,contentType,size", null, token, { timeoutMs: 30000 });
-      return (data?.value || [])
+      return withoutSignatureImages((data?.value || [])
         .filter(a => a["@odata.type"] === "#microsoft.graph.fileAttachment")
-        .map(a => a.name)
-        .filter(Boolean);
+        .map(a => a.name));
     } catch (e) {
       console.warn("Graph attachment list failed:", e.message);
       return [];
@@ -8297,10 +8312,9 @@ async function attachmentNamesForMessageId(base, graphId, token) {
   try {
     const data = await graphFetch("GET", (base || "/me") + "/messages/" + graphId +
       "/attachments?$select=name,isInline&$top=100", null, token, { timeoutMs: 30000 });
-    return (data?.value || [])
+    return withoutSignatureImages((data?.value || [])
       .filter(a => a["@odata.type"] === "#microsoft.graph.fileAttachment" && !a.isInline)
-      .map(a => a.name)
-      .filter(Boolean);
+      .map(a => a.name));
   } catch (e) {
     console.warn("Graph attachment list failed:", e?.message || e);
     return [];
@@ -8343,7 +8357,7 @@ async function _graphIdForInternetMessageId(internetId, token) {
 async function _attachmentFactsForGraphId(graphId, token) {
   const data = await graphFetch("GET", "/me/messages/" + graphId + "/attachments?$select=name,isInline&$top=100",
     null, token, { timeoutMs: 30000 });
-  const real = (data?.value || []).filter(a => !a.isInline);
+  const real = (data?.value || []).filter(a => !a.isInline && !isSignatureImageName(a.name));
   return {
     names: real.filter(a => a["@odata.type"] === "#microsoft.graph.fileAttachment").map(a => a.name).filter(Boolean),
     any: real.length > 0,
@@ -9013,7 +9027,7 @@ if (existingRecord) {
     // Capture attachment names from the upload stats so PMS displays them on
     // the saved email card. Names are populated by uploadEmailAndAttachments
     // even if some uploads later failed — the email still HAS the attachments.
-    const attachmentNames = (lastAttachmentUploadStats?.attemptedNames || []).slice();
+    const attachmentNames = withoutSignatureImages(lastAttachmentUploadStats?.attemptedNames || []);
     const emailRecord = {
       id: existingRecord ? existingRecord.id : uid(), msgId,
       subject: snapSubject,
