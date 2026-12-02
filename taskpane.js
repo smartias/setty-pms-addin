@@ -8253,7 +8253,9 @@ function toBytesFromBase64(base64) {
 // attachment names (2026-12-02), because they are on almost every email and
 // say nothing about it. Only the NAME list: the SharePoint save still uploads
 // every file. A real attachment named like this is rare and is the price.
-const SIGNATURE_IMAGE_NAME_RE = /^(image\d{0,4}|outlook-[a-z0-9]{6,12})\.(png|jpe?g|gif|bmp)$/i;
+// The optional " (2)" is uniquifyNames' rename of a second picture with the
+// same name, which the SharePoint save's recorded names carry.
+const SIGNATURE_IMAGE_NAME_RE = /^(image\d{0,4}|outlook-[a-z0-9]{6,12})( \(\d+\))?\.(png|jpe?g|gif|bmp)$/i;
 function isSignatureImageName(name) {
   return SIGNATURE_IMAGE_NAME_RE.test(String(name || "").trim());
 }

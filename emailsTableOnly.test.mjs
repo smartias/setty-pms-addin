@@ -86,10 +86,10 @@ test("the attachment-name backfill only writes what it read, and never skips a r
 
 test("signature pictures are left out of recorded attachment names, not out of uploads", () => {
   const re = new RegExp(code.match(/const SIGNATURE_IMAGE_NAME_RE = \/(.+)\/i;/)[1], "i");
-  for (const n of ["image001.png", "image003.jpg", "image.png", "image12.gif", "Outlook-hlg1gezs.png", "Outlook-LinkedIn.png"]) {
+  for (const n of ["image001.png", "image003.jpg", "image.png", "image12.gif", "Outlook-hlg1gezs.png", "Outlook-LinkedIn.png", "image001 (2).png", "image (3).jpg"]) {
     assert.ok(re.test(n), n + " is a signature picture");
   }
-  for (const n of ["M-101.pdf", "image of site.png", "Site photo.jpg", "image001.pdf", "Outlook-export.xlsx", "images.zip", "Fan schedule image001.png"]) {
+  for (const n of ["M-101.pdf", "image of site.png", "Site photo.jpg", "image001.pdf", "Outlook-export.xlsx", "images.zip", "Fan schedule image001.png", "image001 (draft).png"]) {
     assert.ok(!re.test(n), n + " is a real attachment");
   }
   assert.match(code, /if \(officeNames\.length > 0\) return withoutSignatureImages\(officeNames\);/);
