@@ -83,3 +83,19 @@ test("the attachment-name backfill only writes what it read, and never skips a r
   assert.doesNotMatch(code.slice(f, code.indexOf("\n}", f)), /catch/);
   assert.match(code, /void renderResponseWatchlist\(\);\s*\n\s*scheduleAttachmentNameBackfill\(\);/);
 });
+
+test("signature pictures are left out of recorded attachment names, not out of uploads", () => {
+  const re = new RegExp(code.match(/const SIGNATURE_IMAGE_NAME_RE = \/(.+)\/i;/)[1], "i");
+  for (const n of ["image001.png", "image003.jpg", "image.png", "image12.gif", "Outlook-hlg1gezs.png", "Outlook-LinkedIn.png"]) {
+    assert.ok(re.test(n), n + " is a signature picture");
+  }
+  for (const n of ["M-101.pdf", "image of site.png", "Site photo.jpg", "image001.pdf", "Outlook-export.xlsx", "images.zip", "Fan schedule image001.png"]) {
+    assert.ok(!re.test(n), n + " is a real attachment");
+  }
+  assert.match(code, /if \(officeNames\.length > 0\) return withoutSignatureImages\(officeNames\);/);
+  assert.match(code, /return withoutSignatureImages\(\(data\?\.value \|\| \[\]\)\s*\n\s*\.filter\(a => a\["@odata\.type"\] === "#microsoft\.graph\.fileAttachment" && !a\.isInline\)/);
+  assert.match(code, /const real = \(data\?\.value \|\| \[\]\)\.filter\(a => !a\.isInline && !isSignatureImageName\(a\.name\)\);/);
+  assert.match(code, /const attachmentNames = withoutSignatureImages\(lastAttachmentUploadStats\?\.attemptedNames \|\| \[\]\);/);
+  // The upload list itself is untouched: every file still goes to SharePoint.
+  assert.match(code, /lastAttachmentUploadStats\.attemptedNames = uniqueGraphNames;/);
+});
