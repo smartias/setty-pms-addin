@@ -415,11 +415,13 @@ function setupEventListeners() {
   { const sp = document.getElementById("subSpec"), sd = document.getElementById("subDiscipline");
     if (sp && sd) sp.oninput = () => { const CI = window.CaIntake; if (!sd.value && CI && CI.inferDiscipline) { const g = CI.inferDiscipline({ specSection: sp.value, title: document.getElementById("subDesc")?.value || "" }, "submittal"); if (g) { sd.value = g; applyAssigneeSuggestion("sub"); } } }; }
   document.getElementById("saveContactBtn").onclick = doSaveContact;
-  // The jobcard's title line and status chip open the project in the PMS
-  // (they replaced the "PMS" quick-link button, 2026-12-03).
-  document.getElementById("selectedProjectBadgeText").onclick = openSelectedProjectInPms;
-  document.getElementById("jobcardBody").addEventListener("click", (e) => {
-    if (e.target.closest("[data-open-pms]")) openSelectedProjectInPms();
+  // A click anywhere on the jobcard opens the project in the PMS (it replaced
+  // the "PMS" quick-link button, 2026-12-03). The × that clears the tag, and
+  // any other control placed in the card later, keep their own behavior.
+  document.getElementById("selectedProjectBadge").addEventListener("click", (e) => {
+    const ctl = e.target.closest("button, a, input, select, textarea");
+    if (ctl && !ctl.classList.contains("jobcard-open")) return;
+    openSelectedProjectInPms();
   });
   document.getElementById("openSpFolderBtn").onclick = openSelectedProjectSpFolder;
   document.getElementById("openExplorerBtn").onclick = openSelectedProjectExplorer;
@@ -4179,7 +4181,7 @@ function renderJobcard(project) {
 
   const rows = [];
   if (project.status) {
-    rows.push('<div style="margin-bottom:4px;"><button type="button" data-open-pms class="jobcard-open" title="Open this project in the PMS" style="display:inline-block;font-size:11px;font-weight:600;padding:1px 8px;border-radius:10px;background:var(--bg);border:1px solid #b6e3b6;color:var(--success);">' + esc(project.status) + ' \u2197</button></div>');
+    rows.push('<div style="margin-bottom:4px;"><button type="button" class="jobcard-open" title="Open this project in the PMS" style="display:inline-block;font-size:11px;font-weight:600;padding:1px 8px;border-radius:10px;background:var(--bg);border:1px solid #b6e3b6;color:var(--success);">' + esc(project.status) + ' \u2197</button></div>');
   }
   const row = (label, valueHtml) =>
     '<div style="display:flex;gap:8px;font-size:12px;line-height:1.45;color:var(--text);margin-top:4px;">' +

@@ -492,6 +492,9 @@
       font: inherit; text-align: left; cursor: pointer;
     }
     .jobcard-open:hover, .jobcard-open:focus-visible { text-decoration: underline; }
+    #selectedProjectBadge { cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+    #selectedProjectBadge:hover { border-color: var(--success) !important; box-shadow: 0 1px 4px rgba(16, 124, 16, .18); }
+    #selectedProjectBadge:hover #selectedProjectBadgeText { text-decoration: underline; }
     #selectedProjectBadgeText::after { content: " \2197"; font-weight: 400; opacity: 0.7; }
     /* Ambient AEC quip line — italic, faded, centered. Pure flavor. Fades in
        so it feels like an observation, not a notification. */
@@ -1158,7 +1161,7 @@
     <input type="text" id="projectSearch" placeholder="Search by name or number…" autocomplete="off"/>
     <div id="projectDropdown"></div>
   </div>
-  <div id="selectedProjectBadge" style="display:none;margin-bottom:8px;padding:8px 10px;background:var(--success-bg);border:1px solid #b6e3b6;border-radius:4px;flex-direction:column;gap:6px;">
+  <div id="selectedProjectBadge" title="Open this project in the PMS" style="display:none;margin-bottom:8px;padding:8px 10px;background:var(--success-bg);border:1px solid #b6e3b6;border-radius:4px;flex-direction:column;gap:6px;">
     <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:6px;">
       <button type="button" id="selectedProjectBadgeText" class="jobcard-open" title="Open this project in the PMS" style="font-size:13px;color:var(--success);font-weight:600;"></button>
       <button id="clearProjectTagBtn" type="button" style="display:none;background:transparent;border:none;color:var(--text-soft);font-size:16px;line-height:1;cursor:pointer;padding:0 2px;flex:none;" title="Clear tagged project for this email">×</button>
