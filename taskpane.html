@@ -8,12 +8,16 @@
   <meta http-equiv="Pragma" content="no-cache"/>
   <meta http-equiv="Expires" content="0"/>
   <title>Setty PMS</title>
-  <script>window.__appVersion = "2026-12-03-pane-update-banner";</script>
+  <script>window.__appVersion = "2026-12-03-regional-sp-libraries";</script>
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
   <script src="msal-browser.min.js"></script>
   <!-- Shared suite sign-in (Supabase session layer, served from the setty-pms
        repo on the same origin so the session is shared with the web apps). -->
   <script src="https://smartias.github.io/setty-pms/setty-auth.js"></script>
+  <!-- Shared SharePoint site rule (spRegionDrive.js, same origin): which library a
+       project's folder is in (its existing folder's, its region's own site, or NY).
+       If it fails to load, only projects already on NY can be filed to. -->
+  <script src="https://smartias.github.io/setty-pms/spRegionDrive.js"></script>
   <!-- Shared CA rules (same origin as setty-auth.js): the portal notification
        parsers and the discipline guesser the Tracker and the connector use.
        Hung on window.CaIntake; if it fails to load, portal emails are simply
@@ -1781,6 +1785,6 @@
   cached one. Without this, even a full Outlook restart can keep loading
   stale JS until the WebView2 cache naturally expires.
 -->
-<script src="taskpane.js?v=2026-12-03-pane-update-banner"></script>
+<script src="taskpane.js?v=2026-12-03-regional-sp-libraries"></script>
 </body>
 </html>
