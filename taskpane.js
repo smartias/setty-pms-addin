@@ -415,7 +415,12 @@ function setupEventListeners() {
   { const sp = document.getElementById("subSpec"), sd = document.getElementById("subDiscipline");
     if (sp && sd) sp.oninput = () => { const CI = window.CaIntake; if (!sd.value && CI && CI.inferDiscipline) { const g = CI.inferDiscipline({ specSection: sp.value, title: document.getElementById("subDesc")?.value || "" }, "submittal"); if (g) { sd.value = g; applyAssigneeSuggestion("sub"); } } }; }
   document.getElementById("saveContactBtn").onclick = doSaveContact;
-  document.getElementById("openPmsBtn").onclick = openSelectedProjectInPms;
+  // The jobcard's title line and status chip open the project in the PMS
+  // (they replaced the "PMS" quick-link button, 2026-12-03).
+  document.getElementById("selectedProjectBadgeText").onclick = openSelectedProjectInPms;
+  document.getElementById("jobcardBody").addEventListener("click", (e) => {
+    if (e.target.closest("[data-open-pms]")) openSelectedProjectInPms();
+  });
   document.getElementById("openSpFolderBtn").onclick = openSelectedProjectSpFolder;
   document.getElementById("openExplorerBtn").onclick = openSelectedProjectExplorer;
   document.getElementById("askClaudeBtn").onclick = askClaudeAboutSelectedProject;
@@ -3509,14 +3514,12 @@ function applyPipelineUiRules() {
   }
   const keepEnabled = new Set([
     "saveRecordBtn",
-    "openPmsBtn",
     "openDashboardBtn",
     "addParticipantBtn",
   ]);
   const actionButtons = [
     "saveSpBtn",
     "saveRecordBtn",
-    "openPmsBtn",
     "openSpFolderBtn",
     "openExplorerBtn",
     "askClaudeBtn",
@@ -4102,6 +4105,40 @@ async function removeAutoFiledEmail(projectId, msgId) {
 }
 
 // ── JOBCARD ──────────────────────────────────────────────────────────────────
+// Open QA item counts per project number, from pms_qa_findings (status open or
+// ready_to_backcheck, the PMS QA Reviews tab's own rule). Cached for a few
+// minutes so flipping between emails on the same job doesn't refetch. Returns
+// the cached count (0 until known) and starts a fetch when it is missing or
+// stale; when the fetch lands it repaints the card if that project is still
+// the one selected. A failed fetch shows nothing rather than a wrong number.
+const QA_OPEN_TTL_MS = 5 * 60 * 1000;
+const _qaOpenCache = new Map();   // projectNumber -> { count, at, promise }
+function qaOpenCountFor(project) {
+  const num = String(project?.projectNumber || "").trim();
+  if (!num) return 0;
+  const c = _qaOpenCache.get(num);
+  if (c && !c.promise && Date.now() - c.at < QA_OPEN_TTL_MS) return c.count;
+  if (!c?.promise) {
+    const promise = sbFetchAllRows(
+      "pms_qa_findings?project=eq." + encodeURIComponent(num) +
+      "&status=in.(open,ready_to_backcheck)&select=id&order=id.asc",
+      "sb qaOpenCount")
+      .then(rows => {
+        _qaOpenCache.set(num, { count: rows.length, at: Date.now() });
+      })
+      .catch(e => {
+        console.warn("[jobcard] QA count failed for", num, e.message);
+        _qaOpenCache.set(num, { count: c?.count || 0, at: Date.now() });
+      })
+      .then(() => {
+        if (String(selectedProject?.projectNumber || "").trim() !== num) return;
+        try { renderJobcard(selectedProject); } catch (e) { console.warn("[jobcard] render failed:", e.message); }
+      });
+    _qaOpenCache.set(num, { count: c?.count || 0, at: c?.at || 0, promise });
+  }
+  return c?.count || 0;
+}
+
 // At-a-glance "what we know about this job" lines, shown inside the green project
 // badge. Pure client-side render from the already-loaded project object (status,
 // milestones, RFIs, submittals, action-item notes) — no AI, no network call, $0.
@@ -4142,7 +4179,7 @@ function renderJobcard(project) {
 
   const rows = [];
   if (project.status) {
-    rows.push('<div style="margin-bottom:4px;"><span style="display:inline-block;font-size:11px;font-weight:600;padding:1px 8px;border-radius:10px;background:var(--bg);border:1px solid #b6e3b6;color:var(--success);">' + esc(project.status) + '</span></div>');
+    rows.push('<div style="margin-bottom:4px;"><button type="button" data-open-pms class="jobcard-open" title="Open this project in the PMS" style="display:inline-block;font-size:11px;font-weight:600;padding:1px 8px;border-radius:10px;background:var(--bg);border:1px solid #b6e3b6;color:var(--success);">' + esc(project.status) + ' \u2197</button></div>');
   }
   const row = (label, valueHtml) =>
     '<div style="display:flex;gap:8px;font-size:12px;line-height:1.45;color:var(--text);margin-top:4px;">' +
@@ -4167,6 +4204,18 @@ function renderJobcard(project) {
     if (openRfis > 0) parts.push(openRfis + " RFI" + (openRfis > 1 ? "s" : "") + " open");
     if (openSubs > 0) parts.push(openSubs + " submittal" + (openSubs > 1 ? "s" : "") + " in review");
     rows.push(row("Technical", esc(parts.join(" · "))));
+  }
+
+  // Open QA items: findings and review comments in the project's QA Reviews
+  // tab that are still open or waiting on a back-check (pms_qa_findings, the
+  // same rows and the same "open" rule the PMS tab counts). Fetched in the
+  // background; the card repaints when the count lands.
+  const qaOpen = qaOpenCountFor(project);
+  if (qaOpen > 0) {
+    rows.push(row("QA",
+      '<span style="color:#c4314b;font-weight:700;">' +
+      '<span aria-hidden="true" style="display:inline-block;width:14px;height:14px;line-height:14px;text-align:center;border-radius:50%;background:#c4314b;color:#fff;font-size:10px;margin-right:4px;">!</span>' +
+      qaOpen + ' open QA item' + (qaOpen > 1 ? 's' : '') + '</span>'));
   }
 
   // Ask Claude about this job — opens the user's OWN Claude (their existing seat) with a
@@ -4200,6 +4249,7 @@ function renderJobcard(project) {
     (nextAction ? " (next due " + nextAction.actionDueDate + ")" : ""));
   if (openRfis > 0) askLines.push("- Open RFIs: " + openRfis);
   if (openSubs > 0) askLines.push("- Submittals in review: " + openSubs);
+  if (qaOpen > 0) askLines.push("- Open QA items: " + qaOpen);
   const askPrompt = askLines.join("\n");
   // Ask Claude and Open-in-Explorer moved OUT of the card body into the
   // quick-links action row (2026-08-06 cleanup): the card is informational,
@@ -13645,12 +13695,10 @@ function updateIntegrationButtons() {
   off(document.getElementById("sendToTeamsBtn"), noTeams);
 }
 function updateProjectQuickLinks() {
-  const pmsBtn = document.getElementById("openPmsBtn");
   const spBtn = document.getElementById("openSpFolderBtn");
   const wrap = document.getElementById("projectQuickLinks");
   const spHint = document.getElementById("projectSpFolderHint");
-  if (!pmsBtn || !spBtn) return;
-  pmsBtn.disabled = !projectPmsUrl(selectedProject);
+  if (!spBtn) return;
   spBtn.disabled = !selectedProject?.projectFolderUrl;
   const expBtn = document.getElementById("openExplorerBtn");
   if (expBtn) expBtn.disabled = !selectedProject?.projectFolderUrl;
