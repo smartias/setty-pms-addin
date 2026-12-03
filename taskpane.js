@@ -1152,12 +1152,12 @@ async function linkEmailToArtifact({ linkValue, emailRecord, snapItem }) {
 
   try {
     const token = await getToken();
-    const { driveId } = await resolveSpIds();
+    const { driveId, libraryUrl: spLibUrl } = await resolveSpIdsFor(selectedProject);
     // Resolve the artifact's root path (new structure or legacy flat layout).
     // Mirrors the resolution logic in doFileToExistingRfi / doFileToExistingSub
     // so the link lands in the right place regardless of when the artifact
     // was originally logged.
-    let rootPath = spDrivePath(target.spFolderUrl);
+    let rootPath = spDrivePath(target.spFolderUrl, spLibUrl);
     if (!rootPath) {
       const projFolderName = safeDecodeFolderUrl(selectedProject.projectFolderUrl.split("/").pop());
       const discCode = getDisciplineCode(target.discipline);
@@ -1169,7 +1169,7 @@ async function linkEmailToArtifact({ linkValue, emailRecord, snapItem }) {
     // RFI/Sub coexist without colliding on "email.html". Same pattern as the
     // project's main Emails folder.
     const uploadResult = await uploadEmailToArtifactInFolder({
-      driveId, token, artifactRootPath: rootPath, snapItem,
+      driveId, libraryUrl: spLibUrl, token, artifactRootPath: rootPath, snapItem,
     });
 
     // Update the artifact's links[] array to point at the email record.
@@ -7172,6 +7172,40 @@ async function resolveSpIds() {
   // IDs are hardcoded — no Graph API call needed, no Sites.Read.All required.
   return _spIds;
 }
+// Region settings (pms_regions): which SharePoint library each region's
+// project folders go to. Read at most every 5 minutes. Resolves to null when
+// they could not be read: signed out the table reads as EMPTY (RLS) and the
+// NY row always exists, so an empty list counts as unread too.
+let _spRegionsPromise = null, _spRegionsAt = 0;
+function loadSpRegions() {
+  if (_spRegionsPromise && Date.now() - _spRegionsAt < 5 * 60 * 1000) return _spRegionsPromise;
+  _spRegionsAt = Date.now();
+  _spRegionsPromise = fetchWithRetry(SUPABASE_URL + "/rest/v1/pms_regions?select=team,enabled,sp_drive_id,sp_library_url",
+      { headers: SB_HEADERS }, { label: "pms_regions" })
+    .then(r => (r.ok ? r.json() : null))
+    .then(rows => (Array.isArray(rows) && rows.length ? rows : null))
+    .catch(() => null)
+    .then(rows => { if (!rows) _spRegionsPromise = null; return rows; });   // retry next time
+  return _spRegionsPromise;
+}
+// The SharePoint library a project's folder lives in: { driveId, libraryUrl }.
+// Its existing folder's library, else its region's own site, else NY: the rule
+// in spRegionDrive.js (served by the PMS site, loaded by taskpane.html). Throws
+// a readable error when the region settings could not be read and the answer
+// is not certainly NY, so nothing is filed into a guessed site.
+async function resolveSpIdsFor(project) {
+  if (typeof projectSpDriveChecked !== "function") {
+    // spRegionDrive.js did not load: only a project already on NY is safe.
+    const url = String((project && project.projectFolderUrl) || "");
+    if (url && url.startsWith(SP_BASE_URL + "/")) return { driveId: SP_DRIVE_ID_HARDCODED, libraryUrl: SP_BASE_URL };
+    throw new Error("Couldn't load the SharePoint site rules. Reload the pane and try again.");
+  }
+  const regions = await loadSpRegions();
+  const pick = projectSpDriveChecked(
+    { team: projectTeamOf(project) || "", projectFolderUrl: project && project.projectFolderUrl },
+    regions, { driveId: SP_DRIVE_ID_HARDCODED, libraryUrl: SP_BASE_URL });
+  return { driveId: pick.driveId, libraryUrl: pick.libraryUrl };
+}
 // Per-itemId cache for getEmailBodyHtml. Same email saved twice (e.g., retry
 // after a transient error) skips the second Graph round-trip — big win on
 // retry paths and double-action flows (Save SP then Log as Note in succession).
@@ -8125,8 +8159,9 @@ async function ensureSpFolderChain(driveId, token, basePath, names) {
   return p;
 }
 // Extract the drive-relative path from a full SharePoint web URL
-function spDrivePath(spFolderUrl) {
-  const base = SP_BASE_URL + "/";
+// inside the given library (the project's, from resolveSpIdsFor; NY by default).
+function spDrivePath(spFolderUrl, libraryUrl) {
+  const base = String(libraryUrl || SP_BASE_URL).replace(/\/+$/, "") + "/";
   if (!spFolderUrl || !spFolderUrl.startsWith(base)) return null;
   return safeDecodeFolderUrl(spFolderUrl.slice(base.length));
 }
@@ -9085,7 +9120,7 @@ if (existingRecord) {
     holdsLock:    true,
   }, async () => {
     const token = await getToken();
-    const { driveId } = await resolveSpIds();
+    const { driveId, libraryUrl: spLibUrl } = await resolveSpIdsFor(selectedProject);
     // Phase 3: fetch body HTML once up front so we can both upload to SharePoint
     // AND store the compressed version on the project record.
     // Track body-fetch failure separately so we can surface it in the success
@@ -9127,7 +9162,7 @@ if (existingRecord) {
     // the live module global — protects against item-switch corruption where
     // bytes from a different email could otherwise be filed under this folder.
     const attCount    = await uploadEmailAndAttachments(driveId, token, targetPath, snapItem);
-    const spFolderUrl = SP_BASE_URL + "/" + encodeURIComponent(projFolderName) + "/Emails/" + encodeURIComponent(emailFolderName);
+    const spFolderUrl = spLibUrl + "/" + encodeURIComponent(projFolderName) + "/Emails/" + encodeURIComponent(emailFolderName);
     const msgId = currentMsgId;
     // Capture attachment names from the upload stats so PMS displays them on
     // the saved email card. Names are populated by uploadEmailAndAttachments
@@ -11461,7 +11496,7 @@ async function doSaveRfi() {
       if (freshProject.projectFolderUrl) {
         try {
           const token = await getToken();
-          const { driveId } = await resolveSpIds();
+          const { driveId, libraryUrl: spLibUrl } = await resolveSpIdsFor(freshProject);
           const projFolderName = safeDecodeFolderUrl(freshProject.projectFolderUrl.split("/").pop());
           const safeRfiNumber = rfiNumber.replace(/[\\/:*?"<>|]/g, "-").trim().slice(0, 80);
           const rfiPath  = await ensureSpFolderChain(driveId, token, projFolderName, ["RFIs", discCode, safeRfiNumber]);
@@ -11470,10 +11505,10 @@ async function doSaveRfi() {
           // Upload via the shared helper — per-email subfolder, real error
           // propagation. Throws on actual upload failure so we know.
           const uploadResult = await uploadEmailToArtifactInFolder({
-            driveId, token, artifactRootPath: rfiPath, snapItem,
+            driveId, libraryUrl: spLibUrl, token, artifactRootPath: rfiPath, snapItem,
           });
           await sidecar;
-          spFolderUrl    = SP_BASE_URL + "/" + rfiPath.split("/").map(encodeURIComponent).join("/");
+          spFolderUrl    = spLibUrl + "/" + rfiPath.split("/").map(encodeURIComponent).join("/");
           inFolderWebUrl = uploadResult.inFolderUrl;
           emailFolderUrl = uploadResult.emailFolderUrl;
           uploadWarning  = uploadShortfallNote();
@@ -11571,7 +11606,8 @@ async function doSaveRfi() {
 //
 // Throws on creation failure so callers can surface the real error instead
 // of silently filing a "logged without SharePoint upload" status.
-async function uploadEmailToArtifactInFolder({ driveId, token, artifactRootPath, snapItem }) {
+async function uploadEmailToArtifactInFolder({ driveId, libraryUrl, token, artifactRootPath, snapItem }) {
+  const libBase = String(libraryUrl || SP_BASE_URL).replace(/\/+$/, "");
   if (!artifactRootPath) throw new Error("artifactRootPath missing");
   const inPath = await ensureSpFolder(driveId, token, artifactRootPath, "IN");
   // Per-email subfolder. Format mirrors the project Emails folder:
@@ -11597,9 +11633,9 @@ async function uploadEmailToArtifactInFolder({ driveId, token, artifactRootPath,
   const attCount = await uploadEmailAndAttachments(driveId, token, emailPath, snapItem);
   return {
     emailPath,
-    emailFolderUrl: SP_BASE_URL + "/" + emailPath.split("/").map(encodeURIComponent).join("/"),
+    emailFolderUrl: libBase + "/" + emailPath.split("/").map(encodeURIComponent).join("/"),
     inPath,
-    inFolderUrl:    SP_BASE_URL + "/" + inPath.split("/").map(encodeURIComponent).join("/"),
+    inFolderUrl:    libBase + "/" + inPath.split("/").map(encodeURIComponent).join("/"),
     attCount,
   };
 }
@@ -12102,7 +12138,7 @@ async function submitRfiResponse() {
     let inFolderWebUrl = "";
     if (selectedProject?.projectFolderUrl) {
       const token = await getToken();
-      const { driveId } = await resolveSpIds();
+      const { driveId, libraryUrl: spLibUrl } = await resolveSpIdsFor(selectedProject);
       // ALWAYS construct the new-structure path for response OUT regardless of
       // where the RFI was originally filed. Legacy RFIs (logged before the
       // RFIs/<DiscCode>/RFI-NNN convention) keep their spFolderUrl pointing
@@ -12129,8 +12165,8 @@ async function submitRfiResponse() {
         bytes
       ));
 
-      outFolderWebUrl = SP_BASE_URL + "/" + outPath.split("/").map(encodeURIComponent).join("/");
-      inFolderWebUrl  = SP_BASE_URL + "/" + inPath.split("/").map(encodeURIComponent).join("/");
+      outFolderWebUrl = spLibUrl + "/" + outPath.split("/").map(encodeURIComponent).join("/");
+      inFolderWebUrl  = spLibUrl + "/" + inPath.split("/").map(encodeURIComponent).join("/");
     }
 
     // 4. Update the RFI record in Supabase
@@ -12329,11 +12365,11 @@ async function doFileToExistingRfi() {
     { operation: "rfi-existing", statusElement: "rfiExistingStatus", startMessage: "⏳ Filing email…" },
     async ({ snapItem }) => {
       const token = await getToken();
-      const { driveId } = await resolveSpIds();
+      const { driveId, libraryUrl: spLibUrl } = await resolveSpIdsFor(selectedProject);
       // Resolve the RFI's root folder. If the RFI predates the new structure,
       // rfi.spFolderUrl points at the old flat folder; creating IN + per-email
       // subfolders inside still works.
-      let rfiRootPath = spDrivePath(rfi.spFolderUrl);
+      let rfiRootPath = spDrivePath(rfi.spFolderUrl, spLibUrl);
       if (!rfiRootPath) {
         if (!selectedProject.projectFolderUrl) throw new Error("No SharePoint folder on this project. Create one in the PMS first.");
         const projFolderName = safeDecodeFolderUrl(selectedProject.projectFolderUrl.split("/").pop());
@@ -12343,12 +12379,12 @@ async function doFileToExistingRfi() {
       }
       // Per-email subfolder under /IN so multiple filed emails coexist.
       const uploadResult = await uploadEmailToArtifactInFolder({
-        driveId, token, artifactRootPath: rfiRootPath, snapItem,
+        driveId, libraryUrl: spLibUrl, token, artifactRootPath: rfiRootPath, snapItem,
       });
       const attCount = uploadResult.attCount;
       let finalUrl = rfi.spFolderUrl;
       if (!rfi.spFolderUrl) {
-        finalUrl = SP_BASE_URL + "/" + rfiRootPath.split("/").map(encodeURIComponent).join("/");
+        finalUrl = spLibUrl + "/" + rfiRootPath.split("/").map(encodeURIComponent).join("/");
         await applyLocalChangeAndSave(selectedProject.id, fresh => ({
           ...fresh,
           rfis: (fresh.rfis || []).map(r => r.id === rfi.id ? { ...r, spFolderUrl: finalUrl } : r),
@@ -12457,16 +12493,16 @@ async function doSaveSub() {
       if (freshProject.projectFolderUrl) {
         try {
           const token = await getToken();
-          const { driveId } = await resolveSpIds();
+          const { driveId, libraryUrl: spLibUrl } = await resolveSpIdsFor(freshProject);
           const projFolderName = safeDecodeFolderUrl(freshProject.projectFolderUrl.split("/").pop());
           const safeSubNumber = subNumber.replace(/[\\/:*?"<>|]/g, "-").trim().slice(0, 80);
           const subPath  = await ensureSpFolderChain(driveId, token, projFolderName, ["Submittals", discCode, safeSubNumber]);
           const sidecar = writeSpMetadataSidecar(driveId, token, subPath, buildAddinMetadata(freshProject, "submittal"));
           const uploadResult = await uploadEmailToArtifactInFolder({
-            driveId, token, artifactRootPath: subPath, snapItem,
+            driveId, libraryUrl: spLibUrl, token, artifactRootPath: subPath, snapItem,
           });
           await sidecar;
-          spFolderUrl    = SP_BASE_URL + "/" + subPath.split("/").map(encodeURIComponent).join("/");
+          spFolderUrl    = spLibUrl + "/" + subPath.split("/").map(encodeURIComponent).join("/");
           inFolderWebUrl = uploadResult.inFolderUrl;
           emailFolderUrl = uploadResult.emailFolderUrl;
           uploadWarning  = uploadShortfallNote();
@@ -12682,7 +12718,7 @@ async function submitSubReview() {
     let inFolderWebUrl = "";
     if (selectedProject?.projectFolderUrl) {
       const token = await getToken();
-      const { driveId } = await resolveSpIds();
+      const { driveId, libraryUrl: spLibUrl } = await resolveSpIdsFor(selectedProject);
       // ALWAYS construct the new-structure path for review OUT regardless of
       // where the submittal was originally filed. Matches the RFI Log Response
       // behavior — review transmittal lands at Submittals/<DiscCode>/SUB-NNN/OUT/.
@@ -12701,8 +12737,8 @@ async function submitSubReview() {
         bytes
       ));
 
-      outFolderWebUrl = SP_BASE_URL + "/" + outPath.split("/").map(encodeURIComponent).join("/");
-      inFolderWebUrl  = SP_BASE_URL + "/" + inPath.split("/").map(encodeURIComponent).join("/");
+      outFolderWebUrl = spLibUrl + "/" + outPath.split("/").map(encodeURIComponent).join("/");
+      inFolderWebUrl  = spLibUrl + "/" + inPath.split("/").map(encodeURIComponent).join("/");
     }
 
     await applyLocalChangeAndSave(selectedProject.id, fresh => ({
@@ -12862,10 +12898,10 @@ async function doFileToExistingSub() {
     { operation: "sub-existing", statusElement: "subExistingStatus", startMessage: "⏳ Filing email…" },
     async ({ snapItem }) => {
       const token = await getToken();
-      const { driveId } = await resolveSpIds();
+      const { driveId, libraryUrl: spLibUrl } = await resolveSpIdsFor(selectedProject);
       // Resolve the submittal's root folder; new structure or legacy flat layout
       // both work — creating IN inside an existing folder is safe.
-      let subRootPath = spDrivePath(sub.spFolderUrl);
+      let subRootPath = spDrivePath(sub.spFolderUrl, spLibUrl);
       if (!subRootPath) {
         if (!selectedProject.projectFolderUrl) throw new Error("No SharePoint folder on this project. Create one in the PMS first.");
         const projFolderName = safeDecodeFolderUrl(selectedProject.projectFolderUrl.split("/").pop());
@@ -12875,12 +12911,12 @@ async function doFileToExistingSub() {
       }
       // Per-email subfolder under /IN so multiple filed emails coexist.
       const uploadResult = await uploadEmailToArtifactInFolder({
-        driveId, token, artifactRootPath: subRootPath, snapItem,
+        driveId, libraryUrl: spLibUrl, token, artifactRootPath: subRootPath, snapItem,
       });
       const attCount = uploadResult.attCount;
       let finalUrl = sub.spFolderUrl;
       if (!sub.spFolderUrl) {
-        finalUrl = SP_BASE_URL + "/" + subRootPath.split("/").map(encodeURIComponent).join("/");
+        finalUrl = spLibUrl + "/" + subRootPath.split("/").map(encodeURIComponent).join("/");
         await applyLocalChangeAndSave(selectedProject.id, fresh => ({
           ...fresh,
           submittals: (fresh.submittals || []).map(s => s.id === sub.id ? { ...s, spFolderUrl: finalUrl } : s),
