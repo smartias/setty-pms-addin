@@ -172,9 +172,11 @@ Office.onReady(async (info) => {
         if (!msalAccount) { showView("signInView"); return; }
         showView("mainView");
         loadItemContext();
+        void checkForPaneUpdate();
       }
     );
     loadItemContext();
+    void checkForPaneUpdate();
   } catch (e) {
     // Show something rather than a black screen if init fails
     showView("signInView");
@@ -2977,6 +2979,55 @@ function updateProjectInList(updatedProject) {
 // always console.warn but never throw to the caller.
 const FILING_LOG_TABLE = "pms_filing_log";
 const CLIENT_VERSION_STRING = (typeof window !== "undefined" && window.__appVersion) ? String(window.__appVersion) : "addin";
+
+// ─── NEW-VERSION CHECK ───────────────────────────────────────────────────────
+// A pinned pane keeps running the code it loaded until Outlook restarts, which
+// can be days. The 2026-12-01 auto-log fix (pin the email and project before
+// the first wait) was still not running in some panes on Dec 3: panes loaded
+// Nov 18 and Nov 25 kept failing with "Cannot read properties of null
+// (reading 'id')". So, at most every 10 minutes when the user moves to another
+// email, fetch the live taskpane.html and compare its __appVersion with ours;
+// if it changed, offer a reload. Never reloads on its own: a save or sweep may
+// be running. Best effort: a failed check changes nothing and is retried later.
+const PANE_UPDATE_CHECK_MS = 10 * 60 * 1000;
+let _paneUpdateCheckedAt = 0;
+let _paneUpdateChecking = false;
+
+function servedPaneVersion(html) {
+  const m = /window\.__appVersion\s*=\s*"([^"]+)"/.exec(String(html || ""));
+  return m ? m[1] : null;
+}
+
+// The reload URL keeps Office's own query (?_host_Info=...; office.js reads it)
+// and adds pmsv=<new version> so the WebView cannot serve the old page.
+function paneReloadUrl(href, version) {
+  const u = new URL(href);
+  u.searchParams.set("pmsv", version);
+  return u.toString();
+}
+
+async function checkForPaneUpdate() {
+  const running = String(window.__appVersion || "");
+  const now = Date.now();
+  if (!running || _paneUpdateChecking || now - _paneUpdateCheckedAt < PANE_UPDATE_CHECK_MS) return;
+  _paneUpdateCheckedAt = now;
+  _paneUpdateChecking = true;
+  try {
+    const res = await fetch("taskpane.html?vcheck=" + now, { cache: "no-store" });
+    if (!res.ok) return;
+    const served = servedPaneVersion(await res.text());
+    if (!served || served === running) return;
+    const el = document.getElementById("paneUpdateBanner");
+    const btn = document.getElementById("paneUpdateBannerBtn");
+    if (!el || !btn) return;
+    btn.onclick = () => { window.location.replace(paneReloadUrl(window.location.href, served)); };
+    el.classList.add("show");
+  } catch (e) {
+    console.warn("[update-check] skipped:", e?.message || e);
+  } finally {
+    _paneUpdateChecking = false;
+  }
+}
 
 function _getCurrentUserEmail() {
   try { return msalAccount?.username || ""; } catch { return ""; }
