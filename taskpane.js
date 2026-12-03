@@ -13693,7 +13693,8 @@ function openSelectedProjectExplorer() {
 }
 // Ask Claude menu — mirrors the PMS jobcard's AskClaudeMenu, scoped to what
 // makes sense inside Outlook: briefing, respond-to-THIS-email (the add-in's
-// advantage: it knows the open message), meeting prep, open items log.
+// advantage: it knows the open message), meeting prep, open items log,
+// billing sheet.
 // Proposal drafting stays in the PMS Scope tab. Each entry is a prefilled
 // claude.ai/new URL whose first line is the trigger phrasing of the matching
 // claude.ai skill; still just the $0 URL hand-off pattern.
@@ -13753,11 +13754,23 @@ function buildAskClaudeMenuEntries() {
     "Produce the standard Setty two-tab Open Items & Design Assumptions Log workbook.",
   ]);
 
+  const billingUrl = () => promptUrl([
+    "Build the billing sheet for " + label + ".",
+    "",
+    "Use the Setty PMS connector: start with the project's billing record, then read the " +
+    "contract and filed emails for what the client requires of an invoice (content, format, " +
+    "where and when it goes, any changes they asked for). Cover the work completed this cycle, " +
+    "the hours position on any hourly or not-to-exceed work, unpaid invoices, and additional " +
+    "services or change orders the client has not approved. Name the source of every line and " +
+    "mark anything you could not find as NOT FOUND IN THE RECORD rather than guessing. I may " +
+    "paste or attach the aging report or a timesheet export if amounts or hours matter.",
+  ]);
   const entries = [
     { icon: "💬", title: "Ask about this job", desc: "Briefing: what needs attention, risks, next steps", url: () => jobcardAskUrl },
     { icon: "✉️", title: "Help me respond to this email", desc: "Thread history, recommended reply, next steps", url: emailResponseUrl },
     { icon: "📅", title: "Prep my next meeting", desc: "Per-item status, decisions, open questions, sources", url: meetingPrepUrl },
     { icon: "✅", title: "Build the open items log", desc: "Assumptions and awaited items for the next deliverable", url: openItemsUrl },
+    { icon: "🧾", title: "Build the billing sheet", desc: "Invoice instructions, work this cycle, unpaid invoices, unapproved changes", url: billingUrl },
   ];
   // Work-in-the-folder — the one entry that is NOT a chat. Mirrors the PMS
   // jobcard: routes through the bridge page (task panes can only open https)
