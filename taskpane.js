@@ -420,6 +420,8 @@ function setupEventListeners() {
   // any other control placed in the card later, keep their own behavior.
   document.getElementById("selectedProjectBadge").addEventListener("click", (e) => {
     const ctl = e.target.closest("button, a, input, select, textarea");
+    // A control naming a PMS tab (the QA line) opens the project on that tab.
+    if (ctl && ctl.dataset.pmsTab) { openSelectedProjectInPms(ctl.dataset.pmsTab); return; }
     if (ctl && !ctl.classList.contains("jobcard-open")) return;
     openSelectedProjectInPms();
   });
@@ -4215,9 +4217,9 @@ function renderJobcard(project) {
   const qaOpen = qaOpenCountFor(project);
   if (qaOpen > 0) {
     rows.push(row("QA",
-      '<span style="color:#c4314b;font-weight:700;">' +
+      '<button type="button" data-pms-tab="QA Reviews" class="jobcard-qa-link" title="Open the QA Reviews tab in the PMS" style="color:#c4314b;font-weight:700;">' +
       '<span aria-hidden="true" style="display:inline-block;width:14px;height:14px;line-height:14px;text-align:center;border-radius:50%;background:#c4314b;color:#fff;font-size:10px;margin-right:4px;">!</span>' +
-      qaOpen + ' open QA item' + (qaOpen > 1 ? 's' : '') + '</span>'));
+      qaOpen + ' open QA item' + (qaOpen > 1 ? 's' : '') + ' \u2192</button>'));
   }
 
   // Ask Claude about this job — opens the user's OWN Claude (their existing seat) with a
@@ -13716,10 +13718,15 @@ function updateProjectQuickLinks() {
   updateIntegrationButtons();
   applyPipelineUiRules();
 }
-function openSelectedProjectInPms() {
+// `tab` (optional) is a PMS tab name, e.g. "QA Reviews": the PMS reads
+// #project:<id>:tab:<encoded name> and opens the project on that tab (an older
+// PMS build just opens the project). Only added to a #project: link; a legacy
+// pmsUrl or the dashboard fallback opens as it is.
+function openSelectedProjectInPms(tab) {
   if (!selectedProject) { setStatus("actionStatus", "error", "Select a project first."); return; }
-  const url = projectPmsUrl(selectedProject);
+  let url = projectPmsUrl(selectedProject);
   if (!url) { setStatus("actionStatus", "error", "No PMS URL is available for this project."); return; }
+  if (typeof tab === "string" && tab && /#project:[^:]+$/.test(url)) url += ":tab:" + encodeURIComponent(tab);
   openExternalUrl(url);
 }
 function openSelectedProjectSpFolder() {
