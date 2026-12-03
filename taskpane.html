@@ -8,7 +8,7 @@
   <meta http-equiv="Pragma" content="no-cache"/>
   <meta http-equiv="Expires" content="0"/>
   <title>Setty PMS</title>
-  <script>window.__appVersion = "2026-12-02-skip-signature-images";</script>
+  <script>window.__appVersion = "2026-12-03-jobcard-opens-pms";</script>
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
   <script src="msal-browser.min.js"></script>
   <!-- Shared suite sign-in (Supabase session layer, served from the setty-pms
@@ -472,18 +472,30 @@
        reads as part of the project context, not a save action. */
     .quick-links {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
       gap: 6px;
       margin: -4px 0 10px;
     }
     .quick-links .btn {
       margin-bottom: 0;
       min-height: 26px;
-      padding: 3px 6px;
+      padding: 3px 4px;
       font-size: 11.5px;
+      white-space: nowrap;
       border: 1px solid var(--border);
     }
     .quick-links .btn:hover:not(:disabled) { background: var(--surface-2); border-color: var(--border-strong); }
+    /* Jobcard title and status chip open the project in the PMS (they replaced
+       the "PMS" quick-link button, 2026-12-03). */
+    .jobcard-open {
+      background: transparent; border: none; padding: 0; margin: 0;
+      font: inherit; text-align: left; cursor: pointer;
+    }
+    .jobcard-open:hover, .jobcard-open:focus-visible { text-decoration: underline; }
+    #selectedProjectBadge { cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+    #selectedProjectBadge:hover { border-color: var(--success) !important; box-shadow: 0 1px 4px rgba(16, 124, 16, .18); }
+    #selectedProjectBadge:hover #selectedProjectBadgeText { text-decoration: underline; }
+    #selectedProjectBadgeText::after { content: " \2197"; font-weight: 400; opacity: 0.7; }
     /* Ambient AEC quip line — italic, faded, centered. Pure flavor. Fades in
        so it feels like an observation, not a notification. */
     #aecQuipLine {
@@ -1149,9 +1161,9 @@
     <input type="text" id="projectSearch" placeholder="Search by name or number…" autocomplete="off"/>
     <div id="projectDropdown"></div>
   </div>
-  <div id="selectedProjectBadge" style="display:none;margin-bottom:8px;padding:8px 10px;background:var(--success-bg);border:1px solid #b6e3b6;border-radius:4px;flex-direction:column;gap:6px;">
+  <div id="selectedProjectBadge" title="Open this project in the PMS" style="display:none;margin-bottom:8px;padding:8px 10px;background:var(--success-bg);border:1px solid #b6e3b6;border-radius:4px;flex-direction:column;gap:6px;">
     <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:6px;">
-      <span id="selectedProjectBadgeText" style="font-size:13px;color:var(--success);font-weight:600;"></span>
+      <button type="button" id="selectedProjectBadgeText" class="jobcard-open" title="Open this project in the PMS" style="font-size:13px;color:var(--success);font-weight:600;"></button>
       <button id="clearProjectTagBtn" type="button" style="display:none;background:transparent;border:none;color:var(--text-soft);font-size:16px;line-height:1;cursor:pointer;padding:0 2px;flex:none;" title="Clear tagged project for this email">×</button>
     </div>
     <!-- Project team faces (staff photos from the PMS Staff tab), filled by renderProjectTeamStrip(). -->
@@ -1181,10 +1193,10 @@
     📂 SharePoint folder not set up for this project yet. <a href="#" id="spFolderHintLink" style="color:var(--primary);font-weight:700;text-decoration:none;white-space:nowrap;">Open in PMS to create one →</a>
   </div>
 
-  <!-- Quick access — surfaces the two most-used project-context jumps right next to
-       the project name, so they read as part of the project card, not buried in "More". -->
+  <!-- Quick access — surfaces the most-used project-context jumps right next to
+       the project name, so they read as part of the project card, not buried in "More".
+       Opening the project in the PMS is the jobcard title/status chip itself. -->
   <div id="projectQuickLinks" class="quick-links" style="display:none;">
-    <button class="btn btn-ghost" id="openPmsBtn" disabled title="Open this project's page in the PMS">🔗 PMS</button>
     <button class="btn btn-ghost" id="openSpFolderBtn" disabled title="Project folder on SharePoint (web) — for browsing and sharing links">🌐 SharePoint</button>
     <button class="btn btn-ghost" id="openExplorerBtn" disabled title="Project folder on YOUR computer (synced OneDrive copy) — for real file work like PDFs and zips">📂 Explorer</button>
     <button class="btn btn-ghost" id="askClaudeBtn" disabled title="Open your Claude with a ready-made prompt for this project — briefing, respond to this email, meeting prep, or open items log">💬 Ask Claude ▾</button>
@@ -1748,6 +1760,6 @@
   cached one. Without this, even a full Outlook restart can keep loading
   stale JS until the WebView2 cache naturally expires.
 -->
-<script src="taskpane.js?v=2026-12-03-ask-claude-billing-sheet"></script>
+<script src="taskpane.js?v=2026-12-03-jobcard-opens-pms"></script>
 </body>
 </html>
