@@ -2893,6 +2893,11 @@ function _mapEmailMetaRow(r) {
     savedAt: r.saved_at,
     savedBy: r.saved_by || "",
     savedToSharePoint: !!r.saved_to_sharepoint,
+    // The pane's own read of a filed email (names minus signature pictures).
+    // Without it a logged email with a PDF looked attachment-free whenever
+    // Outlook's live attachment list was not ready, and the Save to
+    // SharePoint button vanished.
+    hasAttachments: !!r.has_attachments,
   };
 }
 
@@ -2915,7 +2920,7 @@ async function ensureProjectEmailMeta(projectId, { force = false } = {}) {
   const promise = (async () => {
     const rows = await sbFetchAllRows(
       "pms_project_emails?project_id=eq." + encodeURIComponent(projectId) +
-      "&select=record_id,msg_id,conversation_id,subject,from_name,from_address,to_addresses,cc_addresses,email_date,sp_folder_url,saved_at,saved_by,saved_to_sharepoint" +
+      "&select=record_id,msg_id,conversation_id,subject,from_name,from_address,to_addresses,cc_addresses,email_date,sp_folder_url,saved_at,saved_by,saved_to_sharepoint,has_attachments" +
       "&order=email_date.desc.nullslast,record_id.asc",
       "sb projectEmailMeta");
     const mapped = rows.map(_mapEmailMetaRow);
