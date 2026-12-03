@@ -4166,7 +4166,10 @@ async function removeAutoFiledEmail(projectId, msgId) {
 
 // ── JOBCARD ──────────────────────────────────────────────────────────────────
 // Open QA item counts per project number, from pms_qa_findings (status open or
-// ready_to_backcheck, the PMS QA Reviews tab's own rule). Cached for a few
+// ready_to_backcheck, the PMS QA Reviews tab's own rule). Flags raised while
+// reviewing an RFI or submittal (source rfi / submittal) are left out: the PMS
+// keeps them off the punch list (qaIsCaFinding), so counting them showed
+// "7 open QA items" on a job whose punch list was empty. Cached for a few
 // minutes so flipping between emails on the same job doesn't refetch. Returns
 // the cached count (0 until known) and starts a fetch when it is missing or
 // stale; when the fetch lands it repaints the card if that project is still
@@ -4181,7 +4184,8 @@ function qaOpenCountFor(project) {
   if (!c?.promise) {
     const promise = sbFetchAllRows(
       "pms_qa_findings?project=eq." + encodeURIComponent(num) +
-      "&status=in.(open,ready_to_backcheck)&select=id&order=id.asc",
+      "&status=in.(open,ready_to_backcheck)" +
+      "&or=(source.is.null,source.not.in.(rfi,submittal))&select=id&order=id.asc",
       "sb qaOpenCount")
       .then(rows => {
         _qaOpenCache.set(num, { count: rows.length, at: Date.now() });
