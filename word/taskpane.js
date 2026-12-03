@@ -19,7 +19,10 @@ const GRAPH_SCOPES = ["User.Read", "Notes.ReadWrite"];
 const MAIL_DRAFT_SCOPES = ["Mail.ReadWrite"];
 const TEAMS_TEAM_ID = "a4c48361-7991-43db-af83-4c854918a760";
 // SharePoint — same hardcoded drive ID the Outlook add-in uses (no admin consent needed).
-const SP_DRIVE_ID = "b!ZARYqukTtE6K1Mpv9bngAehneskb-yNKopp1Ol1X1BBnJPKsNGM-TaGmbGiL3ZaU";
+// The NY library. Templates always live here; a PROJECT's folder may be on a
+// region's own site, so project saves and the folder picker ask
+// resolveSpLibFor(project) instead (spRegionDrive.js, see the Outlook pane).
+const NY_DRIVE_ID = "b!ZARYqukTtE6K1Mpv9bngAehneskb-yNKopp1Ol1X1BBnJPKsNGM-TaGmbGiL3ZaU";
 const SP_BASE_URL = "https://setty.sharepoint.com/sites/NYCProjects/Project%20Document%20Library";
 const SUPABASE_URL  = "https://khxmgjilwhdguuepbhne.supabase.co";
 const SUPABASE_ANON = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtoeG1namlsd2hkZ3V1ZXBiaG5lIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzMwNjg2MDYsImV4cCI6MjA4ODY0NDYwNn0.vtHt2eydU2iQ426iYOzLrqpH2WLXdRnicq-3sNfoNq8";
@@ -79,6 +82,8 @@ let msalAccount = null;
 let allProjects = [];
 let allClients = []; // global directory — used by the POC picker
 let selectedProject = null;
+// pms_projects.team (NY / DC / BT) per project id, from the row's own column.
+let _projectTeamById = new Map();
 let docFilename = "";
 let currentDocUrl = "";   // full URL of the open document ("" if unsaved); http(s) = cloud-hosted (AutoSaves)
 let docFirstPageText = "";
@@ -207,7 +212,7 @@ async function spFileExists(targetPath, filename) {
   try {
     const token = await getToken();
     const safeName = filename.replace(/[\\/:*?"<>|]/g, "_");
-    const url = "https://graph.microsoft.com/v1.0/drives/" + SP_DRIVE_ID
+    const url = "https://graph.microsoft.com/v1.0/drives/" + spLibDriveId()
       + "/root:/" + encodeDrivePath(targetPath + "/" + safeName);
     const res = await fetch(url, { headers: { "Authorization": "Bearer " + token } });
     return res.ok;
@@ -416,6 +421,7 @@ async function refreshSpPickerForProject() {
   const folders = document.getElementById("spFolders");
   const crumbs  = document.getElementById("spBreadcrumbs");
   if (!selectedProject) {
+    spLib = null; spLibError = "";
     if (crumbs)  crumbs.textContent  = "Pick a project to enable folder browsing.";
     if (folders) folders.innerHTML   = "";
     updateDestCard();
@@ -424,7 +430,20 @@ async function refreshSpPickerForProject() {
   // Default landing folder: the project's own folder when it has one, else the
   // library root. This is just the starting point — the breadcrumb root is the
   // library, so the user can browse to ANY folder from here.
-  spProjectRootPath = spDrivePath(selectedProject.projectFolderUrl || "") || "";
+  const projectAtStart = selectedProject;
+  try {
+    spLib = await resolveSpLibFor(projectAtStart);
+    spLibError = "";
+  } catch (e) {
+    spLib = null; spLibError = e.message;
+    if (folders) folders.innerHTML = '<div class="sp-empty">' + escapeHtml(e.message) + '</div>';
+    if (crumbs)  crumbs.textContent = "";
+    spProjectRootPath = ""; spCurrentPath = "";
+    updateDestCard();
+    return;
+  }
+  if (selectedProject !== projectAtStart) return;   // the user picked another project meanwhile
+  spProjectRootPath = spDrivePath(selectedProject.projectFolderUrl || "", spLib.libraryUrl) || "";
   spCurrentPath     = spProjectRootPath;
   // Formal documents default into the project's "Project Management" subfolder
   // when one exists (names vary, e.g. "01 📋 Project Management" — match by
@@ -485,7 +504,7 @@ async function renderSpPicker() {
 // pagination so a level with >200 folders (e.g. the library root) isn't
 // silently truncated. Capped at ~3000 to stay sane. Returns sorted names.
 async function fetchAllChildFolders(token, path) {
-  const driveBase = "https://graph.microsoft.com/v1.0/drives/" + SP_DRIVE_ID;
+  const driveBase = "https://graph.microsoft.com/v1.0/drives/" + spLibDriveId();
   let url = (path
     ? driveBase + "/root:/" + encodeDrivePath(path) + ":/children"
     : driveBase + "/root/children")
@@ -657,26 +676,31 @@ async function loadProjects() {
       if (cached.savedAt && (Date.now() - cached.savedAt) < PROJECTS_CACHE_TTL_MS) {
         allProjects = cached.projects || [];
         allClients  = cached.clients  || [];
+        _projectTeamById = new Map(Object.entries(cached.teamMap || {}));
       }
     }
   } catch {}
 
   try {
     const [pRes, cRes] = await Promise.all([
-      fetch(SUPABASE_URL + "/rest/v1/pms_projects?select=id,project,version", { headers: SB_HEADERS }),
+      fetch(SUPABASE_URL + "/rest/v1/pms_projects?select=id,team,project,version", { headers: SB_HEADERS }),
       fetch(SUPABASE_URL + "/rest/v1/pms_clients?select=client", { headers: SB_HEADERS }),
     ]);
     if (pRes.ok) {
       const pRows = await pRes.json();
       if (pRows && pRows.length > 0) {
         allProjects = pRows.map(r => r.project).filter(p => p && !p.archived);
+        // pms_projects.team is a column on the row, never a key inside the project blob.
+        _projectTeamById = new Map(pRows.filter(r => r && r.project && r.project.id && r.team)
+          .map(r => [r.project.id, String(r.team).toUpperCase()]));
         if (cRes.ok) {
           const cRows = await cRes.json();
           allClients = (cRows || []).map(r => r.client).filter(Boolean);
         }
         try {
           localStorage.setItem(PROJECTS_CACHE_KEY, JSON.stringify({
-            projects: allProjects, clients: allClients, savedAt: Date.now()
+            projects: allProjects, clients: allClients, savedAt: Date.now(),
+            teamMap: Object.fromEntries(_projectTeamById)
           }));
         } catch {}
         return;
@@ -1027,28 +1051,71 @@ async function getDocumentAsDocxBlob() {
   });
 }
 
+// ─── WHICH LIBRARY A PROJECT'S FOLDER IS IN ──────────────────────────────────
+// pms_regions says which SharePoint site each region's project folders are on.
+// Read at most every 5 minutes. Resolves to null when it could not be read:
+// signed out the table reads as EMPTY (RLS) and the NY row always exists, so
+// an empty list counts as unread too.
+let _spRegionsPromise = null, _spRegionsAt = 0;
+function loadSpRegions() {
+  if (_spRegionsPromise && Date.now() - _spRegionsAt < 5 * 60 * 1000) return _spRegionsPromise;
+  _spRegionsAt = Date.now();
+  _spRegionsPromise = settyAuthReady
+    .then(() => fetch(SUPABASE_URL + "/rest/v1/pms_regions?select=team,enabled,sp_drive_id,sp_library_url", { headers: SB_HEADERS }))
+    .then(r => (r.ok ? r.json() : null))
+    .then(rows => (Array.isArray(rows) && rows.length ? rows : null))
+    .catch(() => null)
+    .then(rows => { if (!rows) _spRegionsPromise = null; return rows; });   // retry next time
+  return _spRegionsPromise;
+}
+// { driveId, libraryUrl } for a project: its existing folder's library, else
+// its region's own site, else NY. Throws a readable error when the region
+// settings could not be read and the answer is not certainly NY.
+async function resolveSpLibFor(project) {
+  if (typeof projectSpDriveChecked !== "function") {
+    const url = String((project && project.projectFolderUrl) || "");
+    if (url && url.startsWith(SP_BASE_URL + "/")) return { driveId: NY_DRIVE_ID, libraryUrl: SP_BASE_URL };
+    throw new Error("Couldn't load the SharePoint site rules. Reload the pane and try again.");
+  }
+  const regions = await loadSpRegions();
+  const team = project && project.id ? (_projectTeamById.get(project.id) || "") : "";
+  const pick = projectSpDriveChecked(
+    { team, projectFolderUrl: project && project.projectFolderUrl },
+    regions, { driveId: NY_DRIVE_ID, libraryUrl: SP_BASE_URL });
+  return { driveId: pick.driveId, libraryUrl: pick.libraryUrl };
+}
+// The library the folder picker is browsing: the selected project's. null
+// until one is chosen, or when it could not be worked out (spLibError says why).
+let spLib = null, spLibError = "";
+function spLibDriveId() {
+  if (!spLib) throw new Error(spLibError || "Pick a project first.");
+  return spLib.driveId;
+}
+
 // ─── SHAREPOINT UPLOAD ────────────────────────────────────────────────────────
 function encodeDrivePath(path) {
   return String(path || "").split("/").filter(Boolean).map(p => encodeURIComponent(p)).join("/");
 }
-function spDrivePath(spFolderUrl) {
-  const base = SP_BASE_URL + "/";
+// Drive-relative path of a folder web address inside the given library (NY by default).
+function spDrivePath(spFolderUrl, libraryUrl) {
+  const base = String(libraryUrl || SP_BASE_URL).replace(/\/+$/, "") + "/";
   if (!spFolderUrl || !spFolderUrl.startsWith(base)) return null;
   return decodeURIComponent(spFolderUrl.slice(base.length));
 }
 async function uploadFileToSharePoint(project, blob, filename, contentType, targetPathOverride, conflictBehavior) {
   // The destination is the user-chosen library-relative folder ("" = library
   // root). Fall back to the project's own folder only when no path is supplied.
+  const lib = await resolveSpLibFor(project);
   const targetPath = (targetPathOverride !== undefined && targetPathOverride !== null)
     ? targetPathOverride
-    : (spDrivePath(project.projectFolderUrl) || "");
+    : (spDrivePath(project.projectFolderUrl, lib.libraryUrl) || "");
   const token = await getToken();
   const safeName = filename.replace(/[\\/:*?"<>|]/g, "_");
   // conflictBehavior defaults to "rename" (appends " (1)" / " (2)" so a fresh
   // upload never clobbers an unrelated file). The draft re-save passes
   // "replace" to update a previously-filed draft in place — SharePoint version
   // history still keeps every prior version.
-  const url = "https://graph.microsoft.com/v1.0/drives/" + SP_DRIVE_ID
+  const url = "https://graph.microsoft.com/v1.0/drives/" + lib.driveId
     + "/root:/" + encodeDrivePath(targetPath + "/" + safeName)
     + ":/content?@microsoft.graph.conflictBehavior=" + (conflictBehavior || "rename");
   const res = await fetch(url, {
@@ -1101,7 +1168,7 @@ async function loadTemplates(force) {
   }
   try {
     const token = await getToken();
-    const url = "https://graph.microsoft.com/v1.0/drives/" + SP_DRIVE_ID
+    const url = "https://graph.microsoft.com/v1.0/drives/" + NY_DRIVE_ID
       + "/root:/" + encodeDrivePath(TEMPLATES_PATH) + ":/children?$select=id,name,file&$top=200";
     const res = await fetch(url, { headers: { "Authorization": "Bearer " + token } });
     if (!res.ok) throw new Error("Template list failed (" + res.status + ")");
@@ -1224,7 +1291,7 @@ async function doCreateFromTemplate() {
     // Re-read the item for a fresh pre-authenticated downloadUrl — the cached
     // template list can be hours old and downloadUrls expire quickly.
     const metaRes = await fetch(
-      "https://graph.microsoft.com/v1.0/drives/" + SP_DRIVE_ID + "/items/" + tpl.id,
+      "https://graph.microsoft.com/v1.0/drives/" + NY_DRIVE_ID + "/items/" + tpl.id,
       { headers: { "Authorization": "Bearer " + token } }
     );
     if (!metaRes.ok) throw new Error("Couldn’t read the template (" + metaRes.status + "). Try reopening the pane.");
