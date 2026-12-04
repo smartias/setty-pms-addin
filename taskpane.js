@@ -9194,6 +9194,15 @@ if (existingRecord) {
       savedAt: new Date().toISOString(),
       savedBy: _getCurrentUserEmail() || "",
     };
+    // A save where nothing reached SharePoint (the email copy failed and no
+    // attachment uploaded, or every attachment failed: a 403 on the library,
+    // say) must NOT mark the email as filed. The pane reads a folder link as
+    // "already filed" and then ignores Save, so the retry the warning offers
+    // would do nothing and the files would never be saved (2026-12-04).
+    const _up = lastAttachmentUploadStats || {};
+    const filedNothing = !(attCount > 0) &&
+      (_up.emailHtmlOk === false || (_up.attempted || 0) > 0);
+    if (filedNothing) emailRecord.spFolderUrl = "";
     // If this email was already logged (auto-save) and THIS pass couldn't fetch a
     // body, keep the body the earlier save captured — don't blank it out.
     if (existingRecord && !(emailRecord.bodyHtmlSize > 0)) {
@@ -9216,8 +9225,8 @@ if (existingRecord) {
         // legacy REST id.
         const patchMsgId = existingRecord.msgId || currentMsgId;
         const spPatchFields = {
-          sp_folder_url: spFolderUrl || "",
-          saved_to_sharepoint: true,
+          sp_folder_url: filedNothing ? "" : (spFolderUrl || ""),
+          saved_to_sharepoint: !filedNothing,
           attachment_names: attachmentNames || [],
         };
         // Refresh the stored body only when this pass actually fetched one.
@@ -9250,22 +9259,22 @@ if (existingRecord) {
           // this the indicator re-reads the stale cached row and hides the folder
           // link even though the save succeeded.
           _patchEmailMetaLocal(selectedProject.id, patchMsgId, {
-            spFolderUrl: spFolderUrl || "",
-            savedToSharePoint: true,
+            spFolderUrl: filedNothing ? "" : (spFolderUrl || ""),
+            savedToSharePoint: !filedNothing,
           });
         }
       } else {
-        const wrote = await saveProjectEmailRow(selectedProject.id, emailRecord, true);
+        const wrote = await saveProjectEmailRow(selectedProject.id, emailRecord, !filedNothing);
         if (wrote && wrote.duplicate) {
           // Filed here since the pane last looked (another person or pane):
           // attach the SharePoint folder to that row instead.
           const matched = await patchEmailSpFieldsByMsg(selectedProject.id, emailRecord.msgId, {
-            sp_folder_url: spFolderUrl || "",
-            saved_to_sharepoint: true,
+            sp_folder_url: filedNothing ? "" : (spFolderUrl || ""),
+            saved_to_sharepoint: !filedNothing,
             attachment_names: attachmentNames || [],
           });
           if (matched === 0) spLinkAttachFailed = true;
-          else _patchEmailMetaLocal(selectedProject.id, emailRecord.msgId, { spFolderUrl: spFolderUrl || "", savedToSharePoint: true });
+          else _patchEmailMetaLocal(selectedProject.id, emailRecord.msgId, { spFolderUrl: filedNothing ? "" : (spFolderUrl || ""), savedToSharePoint: !filedNothing });
         }
       }
     } catch (idxErr) {
