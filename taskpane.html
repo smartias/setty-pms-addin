@@ -8,9 +8,11 @@
   <meta http-equiv="Pragma" content="no-cache"/>
   <meta http-equiv="Expires" content="0"/>
   <title>Setty PMS</title>
-  <script>window.__appVersion = "2026-12-04-failed-save-not-filed";</script>
+  <script>window.__appVersion = "2026-12-09-host-sign-in";</script>
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
-  <script src="msal-browser.min.js"></script>
+  <script src="msal-browser-4.30.0.min.js"></script>
+  <!-- Which Microsoft sign-in the pane uses: Outlook's own account, or its popup. -->
+  <script src="paneAuth.js?v=2026-12-09-host-sign-in"></script>
   <!-- Shared suite sign-in (Supabase session layer, served from the setty-pms
        repo on the same origin so the session is shared with the web apps). -->
   <script src="https://smartias.github.io/setty-pms/setty-auth.js"></script>
@@ -1785,6 +1787,6 @@
   cached one. Without this, even a full Outlook restart can keep loading
   stale JS until the WebView2 cache naturally expires.
 -->
-<script src="taskpane.js?v=2026-12-04-failed-save-not-filed"></script>
+<script src="taskpane.js?v=2026-12-09-host-sign-in"></script>
 </body>
 </html>

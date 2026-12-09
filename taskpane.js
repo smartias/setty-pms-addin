@@ -41,6 +41,9 @@ const SP_SITE      = "setty.sharepoint.com:/sites/NYCProjects:";
 const SP_LIBRARY   = "Project Document Library";
 // ─── STATE ────────────────────────────────────────────────────────────────────
 let msalApp = null;
+// Which sign-in the pane is using (paneAuth.js): Outlook's own account when
+// the host offers it, the pane's popup otherwise. msalApp is paneAuth.app.
+let paneAuth = null;
 let msalAccount = null;
 let allProjects = [];
 // pms_projects.team (NY / DC / BT) per project id — a real column on the row,
@@ -138,12 +141,12 @@ Office.onReady(async (info) => {
     return;
   }
   try {
-    msalApp = new msal.PublicClientApplication(MSAL_CONFIG);
-    await msalApp.initialize();
-    const accounts = msalApp.getAllAccounts();
-    if (accounts.length > 0) {
-      const lastAccountId = localStorage.getItem(LAST_ACCOUNT_STORAGE_KEY);
-      msalAccount = accounts.find(a => a.homeAccountId === lastAccountId) || accounts[0];
+    paneAuth = await SettyPaneAuth.create(msal, MSAL_CONFIG, Office);
+    msalApp = paneAuth.app;
+    // In current Outlook this is the account Outlook itself is signed in with,
+    // handed over without a prompt; elsewhere, the account saved by the popup.
+    msalAccount = await SettyPaneAuth.restore(paneAuth, GRAPH_SCOPES, localStorage.getItem(LAST_ACCOUNT_STORAGE_KEY));
+    if (msalAccount) {
       msalApp.setActiveAccount(msalAccount);
       await onSignedIn();
       // Surface the response watchlist once projects are loaded.
@@ -1945,7 +1948,8 @@ function applyEmailFlowEmphasis() {
 async function doSignIn() {
   setStatus("signInStatus", "info", "⏳ Signing in…");
   try {
-    const result = await msalApp.loginPopup({ scopes: GRAPH_SCOPES });
+    const result = await SettyPaneAuth.signIn(paneAuth, GRAPH_SCOPES);
+    msalApp = paneAuth.app;   // signIn swaps in the popup client when the host's sign-in fails
     msalAccount = result.account;
     msalApp.setActiveAccount(msalAccount);
     localStorage.setItem(LAST_ACCOUNT_STORAGE_KEY, msalAccount?.homeAccountId || "");
@@ -1955,7 +1959,7 @@ async function doSignIn() {
   }
 }
 async function doSignOut() {
-  await msalApp.logoutPopup({ account: msalAccount });
+  await SettyPaneAuth.signOut(paneAuth, msalAccount);
   msalAccount = null;
   msalApp.setActiveAccount(null);
   localStorage.removeItem(LAST_ACCOUNT_STORAGE_KEY);
