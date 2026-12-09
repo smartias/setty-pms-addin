@@ -78,6 +78,7 @@ const DOC_DONE_KEY = "settyPms:doneEditing";
 
 // ─── STATE ────────────────────────────────────────────────────────────────────
 let msalApp = null;
+let paneAuth = null;   // paneAuth.js state; msalApp is paneAuth.app
 let msalAccount = null;
 let allProjects = [];
 let allClients = []; // global directory — used by the POC picker
@@ -154,12 +155,12 @@ Office.onReady(async (info) => {
     if (typeof msal === "undefined") {
       throw new Error("MSAL bundle did not load (../msal-browser.min.js). Check that the file is published next to /word/ on GitHub Pages.");
     }
-    msalApp = new msal.PublicClientApplication(MSAL_CONFIG);
-    await msalApp.initialize();
-    const accounts = msalApp.getAllAccounts();
-    if (accounts.length > 0) {
-      const lastId = localStorage.getItem(LAST_ACCOUNT_STORAGE_KEY);
-      msalAccount = accounts.find(a => a.homeAccountId === lastId) || accounts[0];
+    // paneAuth.js: Word's own signed-in account when the host offers it (no
+    // prompt), the pane's popup sign-in otherwise.
+    paneAuth = await SettyPaneAuth.create(msal, MSAL_CONFIG, Office);
+    msalApp = paneAuth.app;
+    msalAccount = await SettyPaneAuth.restore(paneAuth, GRAPH_SCOPES, localStorage.getItem(LAST_ACCOUNT_STORAGE_KEY));
+    if (msalAccount) {
       msalApp.setActiveAccount(msalAccount);
       await onSignedIn();
     } else {
@@ -566,7 +567,8 @@ function setStatus(elId, kind, msg) {
 async function doSignIn() {
   try {
     setStatus("signInStatus", "info", "Signing in…");
-    const result = await msalApp.loginPopup({ scopes: GRAPH_SCOPES });
+    const result = await SettyPaneAuth.signIn(paneAuth, GRAPH_SCOPES);
+    msalApp = paneAuth.app;   // signIn swaps in the popup client when the host's sign-in fails
     msalAccount = result.account;
     msalApp.setActiveAccount(msalAccount);
     localStorage.setItem(LAST_ACCOUNT_STORAGE_KEY, msalAccount.homeAccountId);
@@ -578,7 +580,7 @@ async function doSignIn() {
 
 async function doSignOut() {
   try {
-    await msalApp.logoutPopup({ account: msalAccount });
+    await SettyPaneAuth.signOut(paneAuth, msalAccount);
   } catch {}
   msalAccount = null;
   localStorage.removeItem(LAST_ACCOUNT_STORAGE_KEY);

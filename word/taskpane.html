@@ -5,7 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
   <title>Setty PMS Filer</title>
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
-  <script src="../msal-browser.min.js"></script>
+  <script src="../msal-browser-4.30.0.min.js"></script>
+  <!-- Which Microsoft sign-in the pane uses: Word's own account, or its popup. -->
+  <script src="../paneAuth.js?v=20261209-host-sign-in"></script>
   <script src="../jszip.min.js"></script>
   <!-- Shared suite sign-in (Supabase session layer, same origin as the web apps). -->
   <script src="https://smartias.github.io/setty-pms/setty-auth.js"></script>
@@ -820,6 +822,6 @@
 
   </div>
 
-  <script src="taskpane.js?v=20261203-regional-sp-libraries"></script>
+  <script src="taskpane.js?v=20261209-host-sign-in"></script>
 </body>
 </html>
