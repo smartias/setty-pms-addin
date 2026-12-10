@@ -1365,8 +1365,8 @@ function openChipAssignPanel(kind, id, force) {
   const rows = chipAssignRowsHtml(team, current);
   panel.innerHTML =
     `<div style="${box}">` +
-      `<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-bottom:4px;">` +
-        `<div style="font-weight:700;">Assign ${escHtml(record.number || "")} to ${isRFI ? "(tick everyone who owns the answer)" : "(tick everyone who reviews it)"}</div>` +
+      `<div style="display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:2px 8px;margin-bottom:4px;">` +
+        `<div style="font-weight:700;flex:1 1 150px;min-width:0;">Assign ${escHtml(record.number || "")} to ${isRFI ? "(tick everyone who owns the answer)" : "(tick everyone who reviews it)"}</div>` +
         `<button type="button" data-assign="refresh" title="Re-read this project's team from the PMS (after adding someone there)" style="flex:none;background:none;border:none;color:var(--primary);font-size:11px;font-weight:600;cursor:pointer;padding:0;white-space:nowrap;">↻ Refresh team</button>` +
       `</div>` +
       `<div data-assign="list">${rows}</div>` +
@@ -1503,9 +1503,9 @@ function refreshLoggedArtifactChips() {
     let chipHtml;
     if (a.spFolderUrl) {
       const safeUrl = a.spFolderUrl.replace(/"/g, "&quot;");
-      chipHtml = `<a href="${safeUrl}" target="_blank" rel="noreferrer" style="display:inline-flex;align-items:center;padding:4px 10px;border-radius:12px;background:${bg};border:1px solid ${border};color:${color};font-size:11px;font-weight:600;text-decoration:none;white-space:nowrap;">${safeLabel}</a>`;
+      chipHtml = `<a href="${safeUrl}" target="_blank" rel="noreferrer" style="display:inline-flex;align-items:center;padding:4px 10px;border-radius:12px;background:${bg};border:1px solid ${border};color:${color};font-size:11px;font-weight:600;text-decoration:none;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;">${safeLabel}</a>`;
     } else {
-      chipHtml = `<span style="display:inline-flex;align-items:center;padding:4px 10px;border-radius:12px;background:${bg};border:1px solid ${border};color:${color};font-size:11px;font-weight:600;white-space:nowrap;">${safeLabel}</span>`;
+      chipHtml = `<span style="display:inline-flex;align-items:center;padding:4px 10px;border-radius:12px;background:${bg};border:1px solid ${border};color:${color};font-size:11px;font-weight:600;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;">${safeLabel}</span>`;
     }
     // Action button — only for open artifacts.
     let actionHtml = "";
@@ -1540,7 +1540,7 @@ function refreshLoggedArtifactChips() {
           `<button type="button" data-action="assign-ca" data-kind="${a.kind}" data-id="${idAttr}" title="Pick who answers this ${a.kind === "rfi" ? "RFI" : "submittal"}, save it on the item and open the assignment email in Outlook" style="background:none;color:var(--primary);border:1px solid var(--border-strong);border-radius:6px;padding:4px 10px;font-size:11px;font-weight:600;cursor:pointer;">✉ ${names.length ? "Reassign / email…" : "Assign…"}</button>` +
           who +
         `</div>` +
-        `<div data-assign-panel="${idAttr}" style="display:none;flex-basis:100%;"></div>`;
+        `<div data-assign-panel="${idAttr}" style="display:none;flex-basis:100%;min-width:0;"></div>`;
     }
     return `<div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;">${chipHtml}${actionHtml}${assignHtml}</div>`;
   });
