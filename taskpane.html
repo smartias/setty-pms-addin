@@ -8,11 +8,11 @@
   <meta http-equiv="Pragma" content="no-cache"/>
   <meta http-equiv="Expires" content="0"/>
   <title>Setty PMS</title>
-  <script>window.__appVersion = "2026-12-09-host-sign-in";</script>
+  <script>window.__appVersion = "2026-12-10-team-refresh";</script>
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
   <script src="msal-browser-4.30.0.min.js"></script>
   <!-- Which Microsoft sign-in the pane uses: Outlook's own account, or its popup. -->
-  <script src="paneAuth.js?v=2026-12-09-host-sign-in"></script>
+  <script src="paneAuth.js?v=2026-12-10-team-refresh"></script>
   <!-- Shared suite sign-in (Supabase session layer, served from the setty-pms
        repo on the same origin so the session is shared with the web apps). -->
   <script src="https://smartias.github.io/setty-pms/setty-auth.js"></script>
@@ -1060,6 +1060,51 @@
     .assign-list .empty { font-size: 11px; color: var(--text-faint); }
     .hint { color: #64748b; font-weight: 400; font-size: 10px; }
     .btn-caption { font-size: 11px; color: var(--text-faint); text-align: center; margin: 4px 0 10px; line-height: 1.4; }
+    /* Join-team nudge: the person's own face in a dashed "open seat" ring, and a
+       button with a slow sheen. Theme tokens throughout so it follows dark mode. */
+    #joinTeamBanner {
+      margin: -4px 0 10px; padding: 10px 12px; border-radius: 10px; font-size: 12px; line-height: 1.45;
+      color: var(--text); background: linear-gradient(135deg, var(--primary-soft) 0%, var(--bg) 85%);
+      border: 1px solid var(--primary); border-left-width: 4px;
+      box-shadow: 0 2px 10px rgba(15, 108, 189, 0.16);
+      animation: jtIn 0.4s cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+    #joinTeamBanner .jt-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+    #joinTeamBanner .jt-seat { position: relative; flex: none; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; }
+    #joinTeamBanner .jt-seat::before {
+      content: ""; position: absolute; inset: 0; border-radius: 50%;
+      border: 2px dashed var(--primary); animation: jtSpin 14s linear infinite;
+    }
+    #joinTeamFace { display: flex; }
+    #joinTeamBanner .jt-seat .staff-face { opacity: 0.8; border: none; }
+    #joinTeamBanner .jt-plus {
+      position: absolute; right: -3px; bottom: -3px; width: 17px; height: 17px; border-radius: 50%;
+      background: var(--primary); color: #fff; border: 2px solid var(--bg); box-sizing: border-box;
+      font-size: 12px; font-weight: 700; line-height: 13px; text-align: center;
+    }
+    #joinTeamBanner .jt-title { font-size: 13px; font-weight: 700; color: var(--primary-hov); }
+    #joinTeamBanner .jt-hint { font-size: 11px; color: var(--text-soft); margin-top: 1px; }
+    #joinTeamBanner .jt-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    #joinTeamBanner select { flex: 1 1 90px; width: auto; min-width: 90px; margin: 0; font-size: 12px; padding: 5px 6px; }
+    #joinTeamBtn {
+      flex: none; width: auto; margin-bottom: 0; font-size: 12px; padding: 5px 14px; border-radius: 16px;
+      position: relative; overflow: hidden; white-space: nowrap;
+      box-shadow: 0 2px 6px rgba(15, 108, 189, 0.35); transition: transform 0.12s, box-shadow 0.12s, background 0.1s;
+    }
+    #joinTeamBtn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 4px 10px rgba(15, 108, 189, 0.45); }
+    #joinTeamBtn::after {
+      content: ""; position: absolute; top: 0; bottom: 0; left: -60%; width: 40%;
+      background: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+      animation: jtSheen 3.6s ease-in-out infinite;
+    }
+    #joinTeamBtn:disabled::after { display: none; }
+    @keyframes jtIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }
+    @keyframes jtSpin { to { transform: rotate(360deg); } }
+    @keyframes jtSheen { 0%, 55% { left: -60%; } 100% { left: 130%; } }
+    @media (prefers-reduced-motion: reduce) {
+      #joinTeamBanner, #joinTeamBanner .jt-seat::before, #joinTeamBtn::after { animation: none; }
+      #joinTeamBtn::after { display: none; }
+    }
     /* Staff photos (uploaded on the PMS Staff tab); initials when there is none. */
     .staff-face { display: inline-flex; align-items: center; justify-content: center; flex: none; border-radius: 50%; overflow: hidden;
       background: var(--primary-soft); color: var(--primary); border: 1px solid var(--primary); box-sizing: border-box;
@@ -1202,12 +1247,17 @@
        project's team roster. One click appends them, built from their Staff
        directory row (name, default role, rate, disciplines) with the Outlook
        profile as fallback — see refreshJoinTeamBanner(). -->
-  <div id="joinTeamBanner" style="display:none;margin:-4px 0 10px;padding:8px 10px;background:var(--primary-soft);border:1px solid #b7daf2;border-radius:4px;font-size:12px;color:var(--primary-hov);line-height:1.5;">
-    <div style="font-weight:600;margin-bottom:6px;">👥 You're not on this project's team yet.</div>
-    <div id="joinTeamHint" style="font-size:11px;color:var(--text-soft);margin-bottom:6px;"></div>
-    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-      <select id="joinTeamRole" title="Role on this project (defaults to your Staff directory role)" style="flex:1;min-width:120px;font-size:12px;padding:4px 6px;"></select>
-      <button type="button" id="joinTeamBtn" class="btn btn-primary" style="flex:none;width:auto;font-size:12px;padding:4px 10px;">+ Add me</button>
+  <div id="joinTeamBanner" style="display:none;">
+    <div class="jt-head">
+      <span class="jt-seat" aria-hidden="true"><span id="joinTeamFace"></span><span class="jt-plus">+</span></span>
+      <div>
+        <div class="jt-title">You're not on this project's team yet.</div>
+        <div id="joinTeamHint" class="jt-hint"></div>
+      </div>
+    </div>
+    <div class="jt-row">
+      <select id="joinTeamRole" title="Role on this project (defaults to your Staff directory role)"></select>
+      <button type="button" id="joinTeamBtn" class="btn btn-primary">+ Add me to the team</button>
     </div>
   </div>
   <div id="joinTeamStatus" class="status-msg"></div>
@@ -1787,6 +1837,6 @@
   cached one. Without this, even a full Outlook restart can keep loading
   stale JS until the WebView2 cache naturally expires.
 -->
-<script src="taskpane.js?v=2026-12-09-host-sign-in"></script>
+<script src="taskpane.js?v=2026-12-10-team-refresh"></script>
 </body>
 </html>
