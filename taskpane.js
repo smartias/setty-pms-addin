@@ -1362,12 +1362,13 @@ function openChipAssignPanel(kind, id, force) {
     panel.querySelector('[data-assign="cancel"]').onclick = () => { panel.style.display = "none"; panel.innerHTML = ""; };
     return;
   }
-  const rows = team.length
-    ? team.map(m => `<label style="display:flex;align-items:center;gap:6px;margin:2px 0;cursor:pointer;"><input type="checkbox" value="${escHtml(m.id)}"${current.has(m.id) ? " checked" : ""}> ${staffFaceHtml(m, 20)} ${escHtml(m.name || m.role || "Unnamed")}${m.role && m.name ? ` <span style="color:var(--text-soft);">· ${escHtml(m.role)}</span>` : ""}${m.email ? "" : ` <span style="color:var(--warn);font-size:10px;">(no email on file)</span>`}</label>`).join("")
-    : `<span style="color:var(--text-soft);">No team members on this project — add them in the PMS.</span>`;
+  const rows = chipAssignRowsHtml(team, current);
   panel.innerHTML =
     `<div style="${box}">` +
-      `<div style="font-weight:700;margin-bottom:4px;">Assign ${escHtml(record.number || "")} to ${isRFI ? "(tick everyone who owns the answer)" : "(tick everyone who reviews it)"}</div>` +
+      `<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-bottom:4px;">` +
+        `<div style="font-weight:700;">Assign ${escHtml(record.number || "")} to ${isRFI ? "(tick everyone who owns the answer)" : "(tick everyone who reviews it)"}</div>` +
+        `<button type="button" data-assign="refresh" title="Re-read this project's team from the PMS (after adding someone there)" style="flex:none;background:none;border:none;color:var(--primary);font-size:11px;font-weight:600;cursor:pointer;padding:0;white-space:nowrap;">↻ Refresh team</button>` +
+      `</div>` +
       `<div data-assign="list">${rows}</div>` +
       `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;">` +
         `<button type="button" data-assign="save" ${team.length ? "" : "disabled"} style="background:#1e40af;color:#fff;border:none;border-radius:6px;padding:5px 12px;font-size:11px;font-weight:600;cursor:pointer;">✉ Save & open email</button>` +
@@ -1376,6 +1377,10 @@ function openChipAssignPanel(kind, id, force) {
       `</div>` +
     `</div>`;
   panel.style.display = "block";
+  panel.querySelector('[data-assign="refresh"]').onclick = () => syncSelectedProjectTeam({ force: true, announce: true });
+  // Opening the picker is the moment a stale roster hurts, so re-read it now.
+  // The list repaints in place (ticks kept) if the PMS has someone new.
+  syncSelectedProjectTeam();
   panel.querySelector('[data-assign="cancel"]').onclick = () => { panel.style.display = "none"; panel.innerHTML = ""; };
   panel.querySelector('[data-assign="save"]').onclick = async (ev) => {
     const btn = ev.currentTarget;
@@ -1411,6 +1416,24 @@ function openChipAssignPanel(kind, id, force) {
       : `Assigned ${fresh.number || ""}, but Outlook could not open the draft. Open the item in the PMS and use Email → Assignment there.`);
     refreshLoggedArtifactChips();
   };
+}
+// The tick-list inside the assign picker. `checked` is a Set of member ids.
+function chipAssignRowsHtml(team, checked) {
+  if (!team.length) return `<span style="color:var(--text-soft);">No team members on this project yet — add them in the PMS, then click ↻ Refresh team.</span>`;
+  return team.map(m => `<label style="display:flex;align-items:center;gap:6px;margin:2px 0;cursor:pointer;"><input type="checkbox" value="${escHtml(m.id)}"${checked.has(m.id) ? " checked" : ""}> ${staffFaceHtml(m, 20)} ${escHtml(m.name || m.role || "Unnamed")}${m.role && m.name ? ` <span style="color:var(--text-soft);">· ${escHtml(m.role)}</span>` : ""}${m.email ? "" : ` <span style="color:var(--warn);font-size:10px;">(no email on file)</span>`}</label>`).join("");
+}
+// Repaint every open assign picker from the current roster, keeping the ticks
+// the person has already made (a re-read must never undo their choices).
+function repaintOpenAssignPanels() {
+  const container = document.getElementById("loggedAsArtifactChips");
+  if (!container || !selectedProject) return;
+  const team = (selectedProject.teamMembers || []).filter(m => m && (m.name || m.role) && m.id);
+  for (const list of container.querySelectorAll('[data-assign="list"]')) {
+    const checked = new Set([...list.querySelectorAll('input[type="checkbox"]:checked')].map(c => c.value));
+    list.innerHTML = chipAssignRowsHtml(team, checked);
+    const save = list.parentElement && list.parentElement.querySelector('[data-assign="save"]');
+    if (save && save.textContent.indexOf("Saving") < 0) save.disabled = !team.length;
+  }
 }
 // Render the "Logged as RFI-XXX / SUB-XXX" chips on the main view. Chips link
 // to the SharePoint folder when one is stored. Open RFIs/Submittals also get
@@ -2527,6 +2550,66 @@ async function refreshProjectData({ silent = false } = {}) {
 function maybeAutoRefreshProjects() {
   if (Date.now() - _lastProjectsRefreshAt < PROJECTS_AUTO_REFRESH_MS) return;
   refreshProjectData({ silent: true });
+}
+
+// ─── TEAM ROSTER SYNC ───────────────────────────────────────────────────────
+// Someone adds a person to the project's team in the PMS, comes back to the
+// email, and the pane still shows the old roster: the full refresh above runs
+// at most every 3 minutes and only on an email switch. This re-reads just the
+// tagged project's row (one small request) when the pane gets focus back, when
+// the assign picker opens, and from the picker's "↻ Refresh team" link. Only
+// the team-dependent parts repaint, so an open picker keeps its ticks.
+const TEAM_SYNC_MIN_GAP_MS = 8000;
+let _lastTeamSyncAt = 0;
+let _teamSyncInFlight = false;
+// True when the two rosters differ in who is on them or in a field the pane
+// shows (name, role, email). Order-insensitive; rows without an id are ignored.
+function teamRosterChanged(a, b) {
+  const key = list => (Array.isArray(list) ? list : [])
+    .filter(m => m && typeof m === "object" && m.id)
+    .map(m => [m.id, m.name || "", m.role || "", (m.email || "").toLowerCase()].join("\u0001"))
+    .sort().join("\u0002");
+  return key(a) !== key(b);
+}
+async function syncSelectedProjectTeam({ force = false, announce = false } = {}) {
+  const pid = selectedProject && selectedProject.id;
+  if (!pid || _teamSyncInFlight) return false;
+  if (!force && Date.now() - _lastTeamSyncAt < TEAM_SYNC_MIN_GAP_MS) return false;
+  _teamSyncInFlight = true;
+  _lastTeamSyncAt = Date.now();
+  if (announce) setStatus("actionStatus", "info", "⏳ Re-reading the team from PMS…");
+  try {
+    await settyAuthReady;
+    if (_signedOutForSaves()) { if (announce) setStatus("actionStatus", "error", "✗ " + SIGNED_OUT_SAVE_MSG); return false; }
+    const fresh = await fetchFreshProjectV2(pid);
+    // Moved to another project (or cleared the tag) while the read was out.
+    if (!fresh || !fresh.project || !selectedProject || selectedProject.id !== pid) return false;
+    const changed = teamRosterChanged(selectedProject.teamMembers, fresh.project.teamMembers);
+    if (changed) {
+      // Take only the roster from the fresh row: everything else on screen was
+      // painted from the object we hold, and the full refresh owns the rest.
+      const next = { ...selectedProject, teamMembers: fresh.project.teamMembers || [] };
+      allProjects = allProjects.map(p => p.id === pid ? next : p);
+      selectedProject = next;
+      try { renderProjectTeamStrip(); } catch {}
+      try { refreshActionItemOwnerOptions(); } catch {}
+      try { refreshJoinTeamBanner(); } catch {}
+      try { repaintOpenAssignPanels(); } catch {}
+    }
+    if (announce) setStatus("actionStatus", "success", changed ? "✓ Team updated from PMS" : "✓ Team is already up to date");
+    return changed;
+  } catch (e) {
+    console.warn("[team-sync]", e && e.message);
+    if (announce) setStatus("actionStatus", "error", "✗ Could not re-read the team: " + humanizeError(e));
+    return false;
+  } finally {
+    _teamSyncInFlight = false;
+  }
+}
+// Coming back to Outlook from the PMS: the pane regains focus / becomes visible.
+if (typeof window !== "undefined" && typeof document !== "undefined") {
+  window.addEventListener("focus", () => { syncSelectedProjectTeam(); });
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") syncSelectedProjectTeam(); });
 }
 
 async function saveToSupabase(updatedProjects) {
@@ -3675,6 +3758,7 @@ function refreshActionItemOwnerOptions() {
 // project edit uses so a concurrent PMS edit can't be clobbered. Anyone signed
 // in may self-add — by design.
 const JOIN_TEAM_FALLBACK_ROLE = "Engineer";
+const JOIN_TEAM_BTN_LABEL = "+ Add me to the team";
 // PM / Deputy PM are positional slots on the PMS Team tab, so a self-join
 // never claims them (same rule PMS applies); the picker offers Engineer and
 // Director plus whatever the person's Staff directory role is.
@@ -3890,8 +3974,11 @@ function refreshJoinTeamBanner() {
     !isMeOnProjectTeam(selectedProject, me);
   banner.style.display = show ? "block" : "none";
   const btn = document.getElementById("joinTeamBtn");
-  if (btn) { btn.disabled = false; btn.textContent = "+ Add me"; }
+  if (btn) { btn.disabled = false; btn.textContent = JOIN_TEAM_BTN_LABEL; }
   if (!show) return;
+  // Their own face in the open seat (photo once the Staff directory lands).
+  const face = document.getElementById("joinTeamFace");
+  if (face) face.innerHTML = staffFaceHtml(me, 36);
   const sel = document.getElementById("joinTeamRole");
   if (sel) { sel.dataset.touched = ""; sel.onchange = () => { sel.dataset.touched = "1"; }; }
   // Paint the fallback immediately, then the Staff directory default once the
@@ -3903,6 +3990,7 @@ function refreshJoinTeamBanner() {
     if (!rec || !selectedProject || selectedProject.id !== pid) return;
     if (banner.style.display === "none") return;
     renderJoinTeamRoleOptions(rec);
+    if (face) face.innerHTML = staffFaceHtml({ ...me, ...rec }, 36);
   });
 }
 async function joinProjectTeam() {
@@ -3944,7 +4032,7 @@ async function joinProjectTeam() {
     // Only when we actually wrote the row — a PM beating us to it is a quiet no-op.
     if (appended) celebrateTeamJoin({ project, role, teamSizeBefore, member });
   } catch (e) {
-    if (btn) { btn.disabled = false; btn.textContent = "+ Add me"; }
+    if (btn) { btn.disabled = false; btn.textContent = JOIN_TEAM_BTN_LABEL; }
     setStatus("joinTeamStatus", "error", "✗ " + humanizeError(e));
   }
 }
