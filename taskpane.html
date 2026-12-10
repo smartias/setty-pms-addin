@@ -8,11 +8,11 @@
   <meta http-equiv="Pragma" content="no-cache"/>
   <meta http-equiv="Expires" content="0"/>
   <title>Setty PMS</title>
-  <script>window.__appVersion = "2026-12-10-fit-width";</script>
+  <script>window.__appVersion = "2026-12-10-attach-from-sharepoint";</script>
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
   <script src="msal-browser-4.30.0.min.js"></script>
   <!-- Which Microsoft sign-in the pane uses: Outlook's own account, or its popup. -->
-  <script src="paneAuth.js?v=2026-12-10-fit-width"></script>
+  <script src="paneAuth.js?v=2026-12-10-attach-from-sharepoint"></script>
   <!-- Shared suite sign-in (Supabase session layer, served from the setty-pms
        repo on the same origin so the session is shared with the web apps). -->
   <script src="https://smartias.github.io/setty-pms/setty-auth.js"></script>
@@ -400,6 +400,23 @@
     }
     .btn-quick:hover:not(:disabled) { background: var(--surface-2); border-color: var(--primary); }
     .btn-quick:disabled { opacity: 0.5; cursor: not-allowed; }
+    /* Attach from SharePoint (compose mode) */
+    .sp-attach-bar { display: flex; align-items: baseline; gap: 6px; font-size: 11px; color: var(--text-soft); margin-bottom: 4px; }
+    #spAttachCrumbs { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .sp-attach-crumb { background: none; border: none; padding: 0; font: inherit; color: var(--primary); cursor: pointer; }
+    .sp-attach-crumb:hover { text-decoration: underline; }
+    #spAttachFilter { width: 100%; box-sizing: border-box; font-size: 12px; padding: 4px 6px; margin-bottom: 4px; }
+    #spAttachList { max-height: 260px; overflow-y: auto; border: 1px solid var(--border); border-radius: 4px; }
+    .sp-attach-row { display: flex; align-items: center; gap: 6px; padding: 0 6px; border-bottom: 1px solid var(--border); }
+    .sp-attach-row:last-child { border-bottom: none; }
+    .sp-attach-row:hover { background: var(--surface-2); }
+    .sp-attach-name { flex: 1; min-width: 0; background: none; border: none; padding: 6px 0; font: inherit; font-size: 12px;
+      color: var(--text); text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sp-attach-name:hover { color: var(--primary); }
+    .sp-attach-size { font-size: 10px; color: var(--text-faint); white-space: nowrap; }
+    .sp-attach-link { background: none; border: none; padding: 2px; font-size: 12px; cursor: pointer; opacity: 0.6; }
+    .sp-attach-link:hover { opacity: 1; }
+    .sp-attach-note { padding: 8px 6px; font-size: 11px; color: var(--text-soft); }
     .quick-section-label {
       font-size: 10px;
       color: var(--text-soft);
@@ -1416,6 +1433,20 @@
        Hidden by default: applyComposeModeUiGuard() runs after async MSAL init,
        so a visible-by-default section flashed on every read-mode pane load. -->
   <div id="quickTemplatesSection" style="display:none">
+    <!-- Attach from SharePoint: the tagged project's folder, one click to attach.
+         Nothing is read from SharePoint until the section is opened. -->
+    <details class="more-expander" id="spAttachSection">
+      <summary>📎 Attach from SharePoint</summary>
+      <div class="more-body">
+        <div class="sp-attach-bar">
+          <div id="spAttachCrumbs"></div>
+          <button type="button" id="spAttachRefresh" class="sp-attach-crumb" title="Read the folder again">↻</button>
+        </div>
+        <input type="text" id="spAttachFilter" placeholder="Filter this folder" autocomplete="off" spellcheck="false" />
+        <div id="spAttachList"></div>
+        <div id="spAttachStatus" class="status-msg"></div>
+      </div>
+    </details>
     <div class="quick-section-label">✉ Quick text</div>
     <div class="quick-grid">
       <button class="btn-quick" data-tpl="ack">Received</button>
@@ -1837,6 +1868,6 @@
   cached one. Without this, even a full Outlook restart can keep loading
   stale JS until the WebView2 cache naturally expires.
 -->
-<script src="taskpane.js?v=2026-12-10-fit-width"></script>
+<script src="taskpane.js?v=2026-12-10-attach-from-sharepoint"></script>
 </body>
 </html>

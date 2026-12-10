@@ -439,6 +439,7 @@ function setupEventListeners() {
   document.querySelectorAll(".btn-quick").forEach(btn => {
     btn.onclick = () => copyTemplateToClipboard(btn.getAttribute("data-tpl"), btn);
   });
+  spAttachSetup();
   document.getElementById("clearProjectTagBtn").onclick = () => { void clearProjectTagForCurrentEmail(); };
   // RFI mode toggles
   document.getElementById("rfiModeNew").onclick      = () => setRfiMode("new");
@@ -4420,6 +4421,7 @@ function renderJobcard(project) {
 function setSelectedProject(project, persistForEmail = false) {
   selectedProject = project || null;
   try { refreshAccoladeMeta(); } catch {}   // the open accolade form shows the project it will save with
+  try { spAttachProjectChanged(); } catch (e) { console.warn("[sp-attach]", e.message); }   // compose: the file list follows the project
   // Hide phase-inappropriate logging buttons (Log as RFI / Submittal) when
   // the project isn't in CA. Runs every time the selection changes so a
   // status update in PMS naturally flows through on the next selection.
@@ -8265,6 +8267,251 @@ function spDrivePath(spFolderUrl, libraryUrl) {
   const base = String(libraryUrl || SP_BASE_URL).replace(/\/+$/, "") + "/";
   if (!spFolderUrl || !spFolderUrl.startsWith(base)) return null;
   return safeDecodeFolderUrl(spFolderUrl.slice(base.length));
+}
+// ── ATTACH FROM SHAREPOINT (compose mode) ───────────────────────────────────
+// While writing an email, list the tagged project's SharePoint folder and
+// attach a file with one click. Dragging a file out of SharePoint's web page
+// into classic Outlook does not work (the browser offers a download promise
+// that Outlook does not accept), so the file is fetched here and handed to
+// Outlook through Office.js. A file too big to attach, or any folder, can go
+// in as a link instead.
+// The five helpers below are pure; spAttach.test.mjs slices them out by name.
+const SP_ATTACH_MAX_BYTES = 20 * 1024 * 1024;   // above this, offer a link
+const SP_ATTACH_SHOW_MAX = 300;                 // rows drawn at once
+function spAttachEntries(items) {
+  const rows = (Array.isArray(items) ? items : [])
+    .filter(it => it && it.id && it.name && it.name !== "_pms-metadata.json" && (it.folder || it.file))
+    .map(it => ({
+      id: it.id, name: String(it.name), isFolder: !!it.folder, size: Number(it.size) || 0,
+      webUrl: it.webUrl || "", modified: it.lastModifiedDateTime || "",
+    }));
+  const cmp = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+  return rows.filter(r => r.isFolder).sort(cmp).concat(rows.filter(r => !r.isFolder).sort(cmp));
+}
+function spAttachFilter(entries, query) {
+  const words = String(query || "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return entries;
+  return entries.filter(e => { const n = e.name.toLowerCase(); return words.every(w => n.includes(w)); });
+}
+function spAttachSizeLabel(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return n + " B";
+  if (n < 1024 * 1024) return Math.round(n / 1024) + " KB";
+  const mb = n / (1024 * 1024);
+  return (mb < 10 ? mb.toFixed(1) : String(Math.round(mb))) + " MB";
+}
+// How a file of this size goes into the email: "base64" (bytes handed to
+// Outlook, needs Mailbox 1.8), "url" (Outlook fetches the download link
+// itself) or "link" (too big to attach).
+function spAttachPlan(size, hasBase64, maxBytes) {
+  if ((Number(size) || 0) > maxBytes) return "link";
+  return hasBase64 ? "base64" : "url";
+}
+function spAttachBase64(bytes) {
+  let bin = "";
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+  return btoa(bin);
+}
+
+// What the section is showing. `gen` goes up on every load so a slow listing
+// for a folder (or project) the user has left cannot paint over the new one.
+const _spAttach = { projectId: null, driveId: "", root: "", sub: [], entries: [], gen: 0, busy: false };
+function spAttachOpen() {
+  const d = document.getElementById("spAttachSection");
+  return !!(d && d.open);
+}
+function spAttachStatus(type, msg) { setStatus("spAttachStatus", type, msg); }
+// The project changed (or was cleared): start again from its top folder.
+function spAttachProjectChanged() {
+  const pid = selectedProject ? selectedProject.id : null;
+  if (pid === _spAttach.projectId) return;
+  _spAttach.projectId = pid; _spAttach.driveId = ""; _spAttach.root = ""; _spAttach.sub = []; _spAttach.entries = [];
+  _spAttach.gen++;
+  const f = document.getElementById("spAttachFilter"); if (f) f.value = "";
+  spAttachStatus("", "");
+  if (spAttachOpen()) void spAttachLoad(); else spAttachRender();
+}
+async function spAttachLoad() {
+  const myGen = ++_spAttach.gen;
+  const project = selectedProject;
+  _spAttach.entries = [];
+  if (!project) { spAttachRender("Pick a project above to see its SharePoint files."); return; }
+  const folderUrl = String(project.projectFolderUrl || "").replace(/\/+$/, "");
+  if (!folderUrl) { spAttachRender("This project has no SharePoint folder yet."); return; }
+  spAttachRender("Loading…");
+  try {
+    if (!_spAttach.driveId) {
+      const ids = await resolveSpIdsFor(project);
+      if (myGen !== _spAttach.gen) return;
+      _spAttach.driveId = ids.driveId;
+      _spAttach.root = safeDecodeFolderUrl(folderUrl.split("/").pop());
+    }
+    const path = [_spAttach.root].concat(_spAttach.sub).join("/");
+    const items = [];
+    let next = "/drives/" + _spAttach.driveId + "/root:/" + encodeDrivePath(path) +
+      ":/children?$select=id,name,size,folder,file,webUrl,lastModifiedDateTime&$top=200";
+    for (let page = 0; next && page < 10; page++) {
+      const data = await graphFetch("GET", next);
+      if (myGen !== _spAttach.gen) return;
+      for (const it of (data && data.value) || []) items.push(it);
+      const link = data && data["@odata.nextLink"];
+      next = link ? String(link).replace("https://graph.microsoft.com/v1.0", "") : "";
+    }
+    _spAttach.entries = spAttachEntries(items);
+    spAttachRender(_spAttach.entries.length ? "" : "This folder is empty.");
+  } catch (e) {
+    if (myGen !== _spAttach.gen) return;
+    const msg = String((e && e.message) || e);
+    spAttachRender(/Graph 404/.test(msg) ? "This folder was not found in SharePoint. It may have been moved or renamed."
+      : /Graph 403/.test(msg) ? "You don't have access to this folder in SharePoint."
+      : "Couldn't read the folder: " + msg);
+  }
+}
+// Draw the breadcrumb and the rows. `note` replaces the rows with one line.
+function spAttachRender(note) {
+  const crumbs = document.getElementById("spAttachCrumbs");
+  const list = document.getElementById("spAttachList");
+  if (!crumbs || !list) return;
+  crumbs.textContent = "";
+  if (_spAttach.root) {
+    const names = ["Project folder"].concat(_spAttach.sub);
+    names.forEach((name, i) => {
+      if (i) crumbs.appendChild(document.createTextNode(" › "));
+      if (i === names.length - 1) {
+        const here = document.createElement("span"); here.textContent = name; crumbs.appendChild(here);
+      } else {
+        const up = document.createElement("button");
+        up.type = "button"; up.className = "sp-attach-crumb"; up.textContent = name;
+        up.onclick = () => { _spAttach.sub = _spAttach.sub.slice(0, i); spAttachClearFilter(); void spAttachLoad(); };
+        crumbs.appendChild(up);
+      }
+    });
+  }
+  list.textContent = "";
+  if (note) {
+    const n = document.createElement("div"); n.className = "sp-attach-note"; n.textContent = note; list.appendChild(n);
+    return;
+  }
+  const f = document.getElementById("spAttachFilter");
+  const shown = spAttachFilter(_spAttach.entries, f ? f.value : "");
+  if (!shown.length) {
+    const n = document.createElement("div"); n.className = "sp-attach-note"; n.textContent = "Nothing in this folder matches.";
+    list.appendChild(n);
+    return;
+  }
+  for (const entry of shown.slice(0, SP_ATTACH_SHOW_MAX)) {
+    const row = document.createElement("div"); row.className = "sp-attach-row";
+    const main = document.createElement("button");
+    main.type = "button"; main.className = "sp-attach-name";
+    main.textContent = (entry.isFolder ? "📁 " : "📄 ") + entry.name;
+    main.title = entry.isFolder ? "Open this folder" : "Attach " + entry.name + " (" + spAttachSizeLabel(entry.size) + ")";
+    main.onclick = entry.isFolder
+      ? () => { _spAttach.sub = _spAttach.sub.concat([entry.name]); spAttachClearFilter(); void spAttachLoad(); }
+      : () => { void spAttachFile(entry); };
+    row.appendChild(main);
+    if (!entry.isFolder) {
+      const size = document.createElement("span"); size.className = "sp-attach-size"; size.textContent = spAttachSizeLabel(entry.size);
+      row.appendChild(size);
+    }
+    if (entry.webUrl) {
+      const link = document.createElement("button");
+      link.type = "button"; link.className = "sp-attach-link"; link.textContent = "🔗";
+      link.title = "Insert a link instead. Only people with access to this SharePoint folder can open it.";
+      link.onclick = () => { void spAttachInsertLink(entry); };
+      row.appendChild(link);
+    }
+    list.appendChild(row);
+  }
+  if (shown.length > SP_ATTACH_SHOW_MAX) {
+    const n = document.createElement("div"); n.className = "sp-attach-note";
+    n.textContent = "Showing the first " + SP_ATTACH_SHOW_MAX + " of " + shown.length + ". Type in the filter to narrow it.";
+    list.appendChild(n);
+  }
+}
+function spAttachClearFilter() {
+  const f = document.getElementById("spAttachFilter"); if (f) f.value = "";
+}
+// One Office.js compose call as a promise that rejects with Outlook's reason.
+function spAttachOfficeCall(run) {
+  return new Promise((resolve, reject) => {
+    try {
+      run(r => {
+        if (r && r.status === Office.AsyncResultStatus.Succeeded) resolve(r.value);
+        else reject(new Error((r && r.error && r.error.message) || "Outlook refused it"));
+      });
+    } catch (e) { reject(e); }
+  });
+}
+async function spAttachFile(entry) {
+  if (_spAttach.busy) return;
+  // The draft being written NOW. Captured before the awaits so a file fetched
+  // slowly cannot land in a different draft the user has switched to.
+  const item = Office.context.mailbox && Office.context.mailbox.item;
+  if (!isComposeMode() || !item) { spAttachStatus("error", "Open a draft (New, Reply or Forward) to attach a file."); return; }
+  _spAttach.busy = true;
+  spAttachStatus("info", "⏳ Attaching " + entry.name + "…");
+  try {
+    // Read the file again: the listing can be an hour old and download links expire.
+    const meta = await graphFetch("GET", "/drives/" + _spAttach.driveId + "/items/" + entry.id +
+      "?$select=id,name,size,webUrl,@microsoft.graph.downloadUrl");
+    const url = meta && meta["@microsoft.graph.downloadUrl"];
+    const size = Number(meta && meta.size) || entry.size;
+    if (!url) throw new Error("SharePoint gave no download link for this file");
+    let hasBase64 = false;
+    try { hasBase64 = typeof item.addFileAttachmentFromBase64Async === "function" && Office.context.requirements.isSetSupported("Mailbox", "1.8"); } catch {}
+    let plan = spAttachPlan(size, hasBase64, SP_ATTACH_MAX_BYTES);
+    if (plan === "link") {
+      spAttachStatus("error", entry.name + " is " + spAttachSizeLabel(size) + ", too big to attach (limit " +
+        spAttachSizeLabel(SP_ATTACH_MAX_BYTES) + "). Click 🔗 beside it to insert a link instead.");
+      return;
+    }
+    if (plan === "base64") {
+      try {
+        const res = await fetch(url);   // pre-authenticated link: no Authorization header
+        if (!res.ok) throw new Error("download HTTP " + res.status);
+        const b64 = spAttachBase64(new Uint8Array(await res.arrayBuffer()));
+        await spAttachOfficeCall(cb => item.addFileAttachmentFromBase64Async(b64, entry.name, { isInline: false }, cb));
+      } catch (e) {
+        console.warn("[sp-attach] base64 attach failed, trying the link route:", e && e.message);
+        plan = "url";
+      }
+    }
+    if (plan === "url") {
+      await spAttachOfficeCall(cb => item.addFileAttachmentAsync(url, entry.name, { isInline: false }, cb));
+    }
+    spAttachStatus("success", "✓ Attached " + entry.name);
+  } catch (e) {
+    spAttachStatus("error", "Couldn't attach " + entry.name + ": " + String((e && e.message) || e));
+  } finally {
+    _spAttach.busy = false;
+  }
+}
+// Put a link to the file or folder at the cursor. The address is the item's
+// own webUrl from Graph, never one assembled here.
+async function spAttachInsertLink(entry) {
+  const item = Office.context.mailbox && Office.context.mailbox.item;
+  if (!isComposeMode() || !item || !item.body) { spAttachStatus("error", "Open a draft (New, Reply or Forward) to insert a link."); return; }
+  try {
+    const html = '<a href="' + escHtml(entry.webUrl) + '">' + escHtml(entry.name) + "</a>&nbsp;";
+    try {
+      await spAttachOfficeCall(cb => item.body.setSelectedDataAsync(html, { coercionType: Office.CoercionType.Html }, cb));
+    } catch (e) {
+      // A plain-text draft refuses HTML: write the name and address as text.
+      await spAttachOfficeCall(cb => item.body.setSelectedDataAsync(entry.name + ": " + entry.webUrl + " ", { coercionType: Office.CoercionType.Text }, cb));
+    }
+    spAttachStatus("success", "✓ Link to " + entry.name + " inserted. Only people with access to the folder can open it.");
+  } catch (e) {
+    spAttachStatus("error", "Couldn't insert the link: " + String((e && e.message) || e));
+  }
+}
+function spAttachSetup() {
+  const d = document.getElementById("spAttachSection");
+  if (d) d.addEventListener("toggle", () => { if (d.open) void spAttachLoad(); });
+  const f = document.getElementById("spAttachFilter");
+  if (f) f.addEventListener("input", () => { if (_spAttach.entries.length) spAttachRender(); });
+  const r = document.getElementById("spAttachRefresh");
+  if (r) r.onclick = () => { void spAttachLoad(); };
 }
 // Build the email HTML file content from the current emailItem
 // `item` is the Office mailbox-item snapshot captured by the caller. Falls
