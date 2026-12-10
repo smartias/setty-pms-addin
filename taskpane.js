@@ -14250,9 +14250,12 @@ function buildAskClaudeMenuEntries() {
   const openItemsUrl = () => promptUrl([
     "Prepare the open items and design assumptions log for " + label + " ahead of our next deliverable.",
     "",
-    "Use the Setty PMS connector: pull the open action items, open RFIs and submittals, and " +
-    "anything assumed or awaited from other disciplines in the recent emails and meeting notes. " +
-    "Produce the standard Setty two-tab Open Items & Design Assumptions Log workbook.",
+    "Use the Setty PMS connector: pull the open action items and anything assumed or awaited " +
+    "from other disciplines in the recent emails and meeting notes. Check the project files too: " +
+    "coordination drawings received, client comment files, and our latest outgoing drawing set. " +
+    "This is a design-coordination log, so leave out RFIs and submittals. If a log was issued " +
+    "before, update that one (same item numbers) and use the newest files to bring each item's " +
+    "status up to date. Produce the standard Setty Open Items & Design Assumptions Log workbook.",
   ]);
 
   const billingUrl = () => promptUrl([
