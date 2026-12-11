@@ -85,11 +85,12 @@ test("a role or firm name is not a person: no first name, so the email says Hi,"
 });
 
 test("both assignment emails greet assignee.first, not the full name", () => {
-  for (const name of ["buildRfiAssignmentEmailHtml", "buildSubAssignmentEmailHtml"]) {
-    const body = fn(name);
-    assert.match(body, /<p>Hi\$\{assignee\?\.first \? " " \+ esc\(assignee\.first\) : ""\},<\/p>/, name + " greets by first name");
-    assert.doesNotMatch(body, /Hi \$\{esc\(assignee\?\.name/, name + " no longer greets by full name");
-  }
+  // Both are built by caAssignmentEmailHtml (one layout for RFIs and submittals).
+  for (const name of ["buildRfiAssignmentEmailHtml", "buildSubAssignmentEmailHtml"])
+    assert.match(fn(name), /return caAssignmentEmailHtml\(\{ kind: "(rfi|sub)", /, name + " uses the shared email");
+  const body = fn("caAssignmentEmailHtml");
+  assert.match(body, /<p>Hi\$\{assignee\?\.first \? " " \+ esc\(assignee\.first\) : ""\},<\/p>/, "greets by first name");
+  assert.doesNotMatch(body, /Hi \$\{esc\(assignee\?\.name/, "no longer greets by full name");
 });
 
 test("the 'Complete <name>'s contact' button label uses the first name", () => {

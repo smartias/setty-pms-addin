@@ -8,11 +8,11 @@
   <meta http-equiv="Pragma" content="no-cache"/>
   <meta http-equiv="Expires" content="0"/>
   <title>Setty PMS</title>
-  <script>window.__appVersion = "2026-12-10-open-items-prompt-files";</script>
+  <script>window.__appVersion = "2026-12-11-ca-email-gc-sub-emailed";</script>
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
   <script src="msal-browser-4.30.0.min.js"></script>
   <!-- Which Microsoft sign-in the pane uses: Outlook's own account, or its popup. -->
-  <script src="paneAuth.js?v=2026-12-10-open-items-prompt-files"></script>
+  <script src="paneAuth.js?v=2026-12-11-ca-email-gc-sub-emailed"></script>
   <!-- Shared suite sign-in (Supabase session layer, served from the setty-pms
        repo on the same origin so the session is shared with the web apps). -->
   <script src="https://smartias.github.io/setty-pms/setty-auth.js"></script>
@@ -1581,8 +1581,12 @@
     <details class="more-expander" id="rfiMore">
       <summary>More — who sent it, how it arrived, internal notes</summary>
       <div class="more-body">
-        <label>From (GC / Prime)</label>
-        <input type="text" id="rfiFrom" placeholder="Contractor name"/>
+        <label>Received from (Prime)</label>
+        <input type="text" id="rfiFrom" placeholder="Who sent it to Setty"/>
+        <label>General Contractor <span class="hint">(fills in from the project once it has been entered)</span></label>
+        <input type="text" id="rfiFromGc" list="caCompanyList" placeholder="General contractor"/>
+        <label>Subcontractor <span class="hint">(the trade that asked, if known)</span></label>
+        <input type="text" id="rfiFromSub" list="caCompanyList" placeholder="Originating subcontractor"/>
         <label>Came through <span class="hint">(a portal choice is recorded on the item, so the PMS can reply there)</span></label>
         <select id="rfiReceivedVia">
           <option value="Email">Email</option>
@@ -1667,8 +1671,12 @@
     <details class="more-expander" id="subMore">
       <summary>More — who sent it, how it arrived, internal notes</summary>
       <div class="more-body">
-        <label>From (GC / Prime)</label>
-        <input type="text" id="subFrom" placeholder="Contractor name"/>
+        <label>Received from (Prime)</label>
+        <input type="text" id="subFrom" placeholder="Who sent it to Setty"/>
+        <label>General Contractor <span class="hint">(fills in from the project once it has been entered)</span></label>
+        <input type="text" id="subFromGc" list="caCompanyList" placeholder="General contractor"/>
+        <label>Subcontractor <span class="hint">(the trade that asked, if known)</span></label>
+        <input type="text" id="subFromSub" list="caCompanyList" placeholder="Originating subcontractor"/>
         <label>Came through <span class="hint">(a portal choice is recorded on the item)</span></label>
         <select id="subReceivedVia">
           <option value="Email">Email</option>
@@ -1868,6 +1876,7 @@
   cached one. Without this, even a full Outlook restart can keep loading
   stale JS until the WebView2 cache naturally expires.
 -->
-<script src="taskpane.js?v=2026-12-10-open-items-prompt-files"></script>
+<datalist id="caCompanyList"></datalist>
+<script src="taskpane.js?v=2026-12-11-ca-email-gc-sub-emailed"></script>
 </body>
 </html>

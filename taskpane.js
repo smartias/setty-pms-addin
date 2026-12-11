@@ -1087,6 +1087,7 @@ function getLoggedRfiSubArtifacts(project) {
         aiReview: !!r.aiReview,
         aiState: caAiState(r).state,
         assignedTo: Array.isArray(r.assignedTo) ? r.assignedTo : [],
+        assignEmailed: r.assignEmailed || null,
       });
     }
   }
@@ -1108,6 +1109,7 @@ function getLoggedRfiSubArtifacts(project) {
         aiReview: !!s.aiReview,
         aiState: caAiState(s).state,
         assignedTo: Array.isArray(s.assignedTo) ? s.assignedTo : [],
+        assignEmailed: s.assignEmailed || null,
       });
     }
   }
@@ -1166,7 +1168,7 @@ async function linkEmailToArtifact({ linkValue, emailRecord, snapItem }) {
       const projFolderName = safeDecodeFolderUrl(selectedProject.projectFolderUrl.split("/").pop());
       const discCode = getDisciplineCode(target.discipline);
       const safeNumber = (target.number || (kind === "rfi" ? "RFI-???" : "SUB-???"))
-        .replace(/[\\/:*?"<>|]/g, "-").trim().slice(0, 80);
+        .replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-").trim().slice(0, 80);
       rootPath = await ensureSpFolderChain(driveId, token, projFolderName, [kind === "rfi" ? "RFIs" : "Submittals", discCode, safeNumber]);
     }
     // Per-email subfolder under /IN, so multiple emails linked to the same
@@ -1333,6 +1335,26 @@ function openClaudeCaReview(id) {
 // (same as the PMS and the Tracker): the item goes to an engineer with the
 // Claude review already on it — no review yet → warn, offer Send to Claude,
 // and let the person assign anyway. `force` is the "Assign anyway" re-render.
+// assignEmailed {at, by, to[]} on the item: the assignment email was made (the
+// PMS and the Tracker write and read the same field; nobody can see Send).
+async function caMarkAssignEmailed(kind, id, ids) {
+  if (!selectedProject || !id || !(ids || []).length) return;
+  const stamp = { at: new Date().toISOString(), by: (msalAccount && (msalAccount.name || msalAccount.username)) || "(unknown)", to: ids };
+  try {
+    await applyLocalChangeAndSave(selectedProject.id, (p) => {
+      const key = _caListKey(kind);
+      p[key] = (p[key] || []).map(r => r.id === id ? { ...r, assignEmailed: stamp } : r);
+      return p;
+    });
+  } catch (e) { console.warn("[assign-emailed] not recorded:", e.message); }
+}
+// "sent" | "partial" (someone was assigned after the email) | "none".
+function caAssignEmailState(item) {
+  const ids = (item && item.assignedTo) || []; const e = item && item.assignEmailed;
+  if (!e || !e.at || !ids.length) return { state: "none", date: "" };
+  const d = String(e.at).slice(0, 10).split("-");
+  return { state: ids.some(id => !(e.to || []).includes(id)) ? "partial" : "sent", date: d.length === 3 ? d[1] + "/" + d[2] : "" };
+}
 function openChipAssignPanel(kind, id, force) {
   const container = document.getElementById("loggedAsArtifactChips");
   const panel = container && container.querySelector(`[data-assign-panel="${CSS.escape(id)}"]`);
@@ -1374,7 +1396,7 @@ function openChipAssignPanel(kind, id, force) {
       `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;">` +
         `<button type="button" data-assign="save" ${team.length ? "" : "disabled"} style="background:#1e40af;color:#fff;border:none;border-radius:6px;padding:5px 12px;font-size:11px;font-weight:600;cursor:pointer;">✉ Save & open email</button>` +
         `<button type="button" data-assign="cancel" style="background:none;color:var(--text-soft);border:none;font-size:11px;cursor:pointer;">Cancel</button>` +
-        `<span data-assign="note" style="font-size:11px;color:var(--text-soft);">${record.aiReview ? "The email carries the Claude review and the WHAT TO DO steps." : "No Claude review on the item — the email carries the WHAT TO DO steps only."}</span>` +
+        `<span data-assign="note" style="font-size:11px;color:var(--text-soft);">${record.aiReview ? "The email carries the question, the Claude review and the how-to." : "No Claude review on the item, so the email carries the question and the how-to only."}</span>` +
       `</div>` +
     `</div>`;
   panel.style.display = "block";
@@ -1412,6 +1434,7 @@ function openChipAssignPanel(kind, id, force) {
       ? buildRfiAssignmentEmailHtml({ rfi: fresh, project: selectedProject, assignee: recips[0], inFolderUrl: fresh.spFolderUrl })
       : buildSubAssignmentEmailHtml({ sub: fresh, project: selectedProject, assignee: recips[0], inFolderUrl: fresh.spFolderUrl });
     const ok = openComposeDraft({ toList: recips, subject, htmlBody });
+    if (ok) await caMarkAssignEmailed(kind, id, ids);
     setStatus("actionStatus", ok ? "success" : "error", ok
       ? `Assigned ${fresh.number || ""} to ${recips.map(r => r.name).join(", ")} — the email is open in Outlook; read it over and send.`
       : `Assigned ${fresh.number || ""}, but Outlook could not open the draft. Open the item in the PMS and use Email → Assignment there.`);
@@ -1540,6 +1563,10 @@ function refreshLoggedArtifactChips() {
           (pmsUrl ? `<a href="${escHtml(pmsUrl)}" target="_blank" rel="noreferrer" style="font-size:11px;font-weight:600;color:var(--primary);text-decoration:none;">Open in PMS →</a>` : "") +
           `<button type="button" data-action="assign-ca" data-kind="${a.kind}" data-id="${idAttr}" title="Pick who answers this ${a.kind === "rfi" ? "RFI" : "submittal"}, save it on the item and open the assignment email in Outlook" style="background:none;color:var(--primary);border:1px solid var(--border-strong);border-radius:6px;padding:4px 10px;font-size:11px;font-weight:600;cursor:pointer;">✉ ${names.length ? "Reassign / email…" : "Assign…"}</button>` +
           who +
+          (() => { const st = caAssignEmailState(a);
+            return st.state === "sent" ? `<span title="The assignment email was made. This does not show that Send was pressed." style="font-size:11px;font-weight:600;color:var(--success, #15803d);">✉ Emailed ${escHtml(st.date)}</span>`
+              : st.state === "partial" ? `<span title="Someone was assigned after the email was made." style="font-size:11px;font-weight:600;color:var(--warn);">✉ Emailed ${escHtml(st.date)}, not everyone</span>`
+              : names.length ? `<span style="font-size:11px;color:var(--text-soft);">Not emailed yet</span>` : ""; })() +
         `</div>` +
         `<div data-assign-panel="${idAttr}" style="display:none;flex-basis:100%;min-width:0;"></div>`;
     }
@@ -1813,7 +1840,7 @@ function getResolvedItemSubject() {
 
 function _getDefaultSpFolderSubject() {
   return (getResolvedItemSubject() || "No Subject")
-    .replace(/[\\/:*?"<>|]/g, "-")
+    .replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 70);
@@ -8589,7 +8616,7 @@ async function uploadEmailAndAttachments(driveId, token, targetPath, itemSnapsho
   function uniquifyNames(names) {
     const taken = new Set(["email.html"]);
     return names.map(rawName => {
-      const safe = (rawName || "attachment").replace(/[\\/:*?"<>|]/g, "-").trim() || "attachment";
+      const safe = (rawName || "attachment").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-").trim() || "attachment";
       if (!taken.has(safe)) { taken.add(safe); return safe; }
       const dot = safe.lastIndexOf(".");
       const stem = dot > 0 ? safe.slice(0, dot) : safe;
@@ -9021,7 +9048,7 @@ async function sha256Hex(bytes) {
 //   - verifiedAlgo: "size-from-put-response" if size matches the PUT echo
 //   - verified: true once size verified
 async function uploadAttachmentToSharePoint(driveId, token, targetPath, name, contentType, bytes) {
-  const safeName = (name || "attachment").replace(/[\\/:*?"<>|]/g, "-").trim() || "attachment";
+  const safeName = (name || "attachment").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-").trim() || "attachment";
   if (bytes && bytes.length > SP_SIMPLE_UPLOAD_MAX) {
     return uploadLargeAttachmentToSharePoint(driveId, token, targetPath, safeName, contentType, bytes);
   }
@@ -9489,9 +9516,9 @@ if (existingRecord) {
     const d = new Date(snapDate);
     // Folder name = YYYY_MM_DD + (custom name if user set one, else cleaned subject).
     const customCleaned = _customSpFolderName
-      ? _customSpFolderName.replace(/[\\/:*?"<>|]/g, "-").replace(/\s+/g, " ").trim().slice(0, 70)
+      ? _customSpFolderName.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-").replace(/\s+/g, " ").trim().slice(0, 70)
       : "";
-    const safeSubject = (snapSubject || "No Subject").replace(/[\\/:*?"<>|]/g, "-").replace(/\s+/g, " ").trim().slice(0, 70);
+    const safeSubject = (snapSubject || "No Subject").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-").replace(/\s+/g, " ").trim().slice(0, 70);
     const folderTail = customCleaned || safeSubject;
     const emailFolderName = d.getFullYear() + "_" + String(d.getMonth() + 1).padStart(2, "0") + "_" + String(d.getDate()).padStart(2, "0") + " " + folderTail;
     const targetPath  = await ensureSpFolderChain(driveId, token, projFolderName, ["Emails", emailFolderName]);
@@ -10615,22 +10642,66 @@ function caIssueGuide(platform, isRFI) {
   if (p) return { where: p, how: "Post the " + (isRFI ? "response" : "review and stamp") + " in " + p + " so the contractor's log closes there. An email alone does not close " + p + "." };
   return { where: "email", how: "Email the formal " + (isRFI ? "response" : "return") + " to the contractor." };
 }
-function caAssignmentSteps({ kind, item, project, folderUrl }) {
+// The short how-to that closes the assignment email (same three steps as the
+// PMS and the Tracker). hasAi: is there a Claude review to start from?
+function caAssignmentSteps({ kind, item, project, folderUrl, hasAi }) {
   const esc = (s) => String(s || "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" })[c]);
   const isRFI = kind === "rfi";
-  const pmsUrl = project.id ? PMS_PROJECT_BASE_URL + encodeURIComponent(project.id) + ":" + (isRFI ? "rfi" : "submittal") + ":" + encodeURIComponent(item.number || "") : "";
   const pm = (project.settyPm || "").trim();
-  const li = t => `<li style="margin:0 0 8px">${t}</li>`;
-  return `<div style="font-size:11px;font-weight:700;color:#1F3864;letter-spacing:1px;margin:14px 0 6px">WHAT TO DO</div>` +
-    `<ol style="margin:0 0 14px 18px;padding:0;line-height:1.45">` +
-    li((pmsUrl ? `<a href="${esc(pmsUrl)}">Open the item in the PMS</a>` : "Open the item in the PMS") +
-       `. Start with the Claude review box at the top: red flags first, then the suggested ${isRFI ? "answer" : "stamp and comments"} and the sheets it checked. Verify against the current set before you trust it.`) +
-    li(`The contractor's ${isRFI ? "question" : "submittal"} and attachments are in ` + (folderUrl ? `<a href="${esc(folderUrl)}">the SharePoint folder</a>` : `the SharePoint folder (no link yet; ask ${esc(pm) || "the sender"})`) + ".") +
-    li(isRFI ? `Write your answer in the <b>Response</b> field. <i>Copy into Response</i> takes the Claude suggestion if it is right; edit it until it is yours. Anything internal goes in <b>Internal notes</b>, which never leave the office.`
-             : `Pick the <b>Stamp</b> and write the <b>Review comments</b> that go back to the contractor. When the return is sent the status follows the stamp (Revise and Resubmit or Rejected becomes Resubmittal Required). Anything internal goes in <b>Internal notes</b>, which never leave the office.`) +
-    li(`When your answer is final, either issue it yourself — the item's <b>Issue it</b> panel in the PMS shows how for this job (${esc(caIssueGuide(project.caPortal && project.caPortal.platform, isRFI).where)}) — or press <b>Answer ready — hand to CA</b> and ${esc(pm) || "the CA coordinator"} issues it. Issuing sets the status to ${isRFI ? "Responded" : "Returned"}.`) +
-    li(`If this is not yours, or you cannot meet the date, tell ${esc(pm) || "the project manager"} today rather than on the due date.`) +
-    `</ol>`;
+  const li = t => `<li style="margin:0 0 4px">${t}</li>`;
+  return `<div style="margin-top:20px;padding-top:14px;border-top:1px solid #E5E7EB;font-size:12px;color:#6B7280;line-height:1.5">` +
+    caEmailCaption("How to answer") +
+    `<ol style="margin:0 0 8px 18px;padding:0">` +
+    li(hasAi ? "Check Claude's suggestion against the current set, red flags first."
+             : `Read the ${isRFI ? "question" : "submittal"} and its attachments in the SharePoint folder` + (folderUrl ? "" : ` (no link yet; ask ${esc(pm) || "the sender"})`) + ".") +
+    li(isRFI ? "Write your answer in the Response field in the PMS" + (hasAi ? "; Copy into Response starts it from Claude's suggestion" : "") + ". Internal notes never leave the office."
+             : "Pick the stamp and write the review comments in the PMS. Internal notes never leave the office.") +
+    li(`When it is final, issue it yourself (the Issue it panel shows how; this job uses ${esc(caIssueGuide(project.caPortal && project.caPortal.platform, isRFI).where)}), or press Answer ready and ${esc(pm) || "the CA coordinator"} issues it.`) +
+    `</ol>` +
+    `Not yours, or the date will not work? Tell ${esc(pm) || "the project manager"} today.</div>`;
+}
+// Small grey caption above each block of an email.
+function caEmailCaption(t) { return `<div style="font-size:11px;color:#6B7280;letter-spacing:.6px;text-transform:uppercase;margin-bottom:6px">${t}</div>`; }
+// Questions pasted from Newforma or Procore arrive as one run of text with the
+// list items glued on ("…shown for it.- T701 Det. 1…"): one line per item.
+function caQuestionHtml(text) {
+  const esc = (s) => String(s || "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" })[c]);
+  return esc(String(text || "").trim()).replace(/\n/g, "<br>").replace(/([.;:])[ \t]?[-\u2013\u2022][ \t]+(?=[A-Z0-9])/g, "$1<br>&bull; ");
+}
+// The whole assignment email, RFI or submittal. Order: what it is and when it
+// is due, the two links, the contractor's question, Claude's review, then the
+// how-to. One accent (the dark button); no banner, no details table.
+function caAssignmentEmailHtml({ kind, item, project, assignee, folderUrl }) {
+  const esc = (s) => String(s || "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" })[c]);
+  const isRFI = kind === "rfi";
+  const word = isRFI ? "RFI" : "Submittal";
+  // "RFI-331" already says what it is; a bare "331" gets the word in front.
+  const label = new RegExp("^" + (isRFI ? "rfi" : "sub"), "i").test(String(item.number || "")) ? esc(item.number) : word + " " + esc(item.number);
+  const title = isRFI ? (item.title || "") : (item.description || "");
+  const question = isRFI ? item.description : (item.fullDescription || "");
+  const dot = " &middot; ";
+  const via = [item.from && "from " + esc(item.from), item.fromGc && "GC " + esc(item.fromGc), item.fromSub && "sub " + esc(item.fromSub)].filter(Boolean).join(dot);
+  const meta = [esc([project.name, project.projectNumber ? "(" + project.projectNumber + ")" : ""].filter(Boolean).join(" ")),
+    !isRFI && item.specSection ? "Spec " + esc(item.specSection) : "", esc(item.discipline || ""), via].filter(Boolean).join(dot);
+  const dates = [item.dueDate ? "Due back to the contractor " + esc(item.dueDate) : "", item.dateReceived ? "received " + esc(item.dateReceived) : ""].filter(Boolean).join(dot);
+  const pmsUrl = project.id ? PMS_PROJECT_BASE_URL + encodeURIComponent(project.id) + ":" + (isRFI ? "rfi" : "submittal") + ":" + encodeURIComponent(item.number || "") : "";
+  // Outlook ignores padding on a link, so the colour and padding sit on a table cell.
+  const cell = (href, primary, text) => `<td${primary ? ' bgcolor="#111827"' : ""} style="${primary ? "background:#111827;border:1px solid #111827" : "border:1px solid #D1D5DB"};padding:8px 16px">` +
+    `<a href="${esc(href)}" style="color:${primary ? "#ffffff" : "#111827"};text-decoration:none;font-size:13px"><span style="color:${primary ? "#ffffff" : "#111827"}">${text}</span></a></td>`;
+  const cells = [pmsUrl && cell(pmsUrl, true, "Open in the PMS"), folderUrl && cell(folderUrl, !pmsUrl, "SharePoint folder")].filter(Boolean);
+  const buttons = cells.length ? `<table cellspacing="0" cellpadding="0" border="0" style="border-collapse:separate;margin:18px 0"><tr>${cells.join('<td width="8" style="width:8px">&nbsp;</td>')}</tr></table>` : "";
+  return `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:13px;color:#111827;max-width:680px">` +
+    `<p>Hi${assignee?.first ? " " + esc(assignee.first) : ""},</p>` +
+    `<div style="font-size:12px;color:#6B7280;margin-bottom:4px">Assigned to you for review</div>` +
+    `<div style="font-size:20px;font-weight:600;color:#111827;line-height:1.3">${label} &middot; ${esc(title)}</div>` +
+    (dates ? `<div style="font-size:14px;color:#111827;margin:8px 0 2px">${dates}</div>` : "") +
+    `<div style="font-size:12px;color:#6B7280">${meta}</div>` +
+    buttons +
+    (question ? `<div style="margin:18px 0;background:#F6F7F9;padding:14px 16px">${caEmailCaption(isRFI ? "Contractor's question" : "Description")}<div style="font-size:14px;line-height:1.55;color:#111827">${caQuestionHtml(question)}</div></div>` : "") +
+    caAiEmailHtml(kind, item.aiReview) +
+    caAssignmentSteps({ kind, item, project, folderUrl, hasAi: !!item.aiReview }) +
+    `<p style="margin-top:16px">Thanks,<br>${esc(msalAccount?.name || "")}</p>` +
+    `</div>`;
 }
 // Claude review section for the INTERNAL assignment email (same content as
 // the Tracker's caAiEmailText(true)). Never used in a draft to a
@@ -10642,8 +10713,10 @@ function caAiEmailHtml(kind, ai) {
   const isRFI = kind === "rfi";
   const links = Array.isArray(ai.docLinks) ? ai.docLinks.filter(l => l && /^https:\/\//i.test(l.url)) : [];
   const flags = Array.isArray(ai.redFlags) ? ai.redFlags.filter(Boolean) : [];
-  let h = `<div style="font-size:11px;font-weight:700;color:#1F3864;letter-spacing:1px;margin:14px 0 6px">CLAUDE REVIEW (suggestions pending your sign-off in the PMS)</div>`;
-  if (ai.reviewedAgainstSet) h += `<p style="margin:0 0 6px"><strong>Reviewed against:</strong> ${esc(ai.reviewedAgainstSet)}</p>`;
+  const sub = t => `<div style="font-size:12px;color:#6B7280;margin:12px 0 3px">${t}</div>`;
+  let h = `<div style="margin:18px 0;border:1px solid #E5E7EB;padding:14px 16px;font-size:13px;line-height:1.5;color:#111827">` +
+    caEmailCaption("Claude's review &middot; a suggestion to check, not an answer");
+  if (ai.reviewedAgainstSet) h += `<div style="font-size:12px;color:#6B7280">Checked against ${esc(ai.reviewedAgainstSet)}</div>`;
   // A red flag is a string (old reviews) or { title, action, sheets, evidence,
   // severity } (current). Never dump the object: render each part as text.
   const flagHtml = (f) => {
@@ -10652,50 +10725,27 @@ function caAiEmailHtml(kind, ai) {
     if (!head && !f.action && !f.evidence) return nl(JSON.stringify(f));
     const sheets = Array.isArray(f.sheets) ? f.sheets.filter(Boolean).join(", ") : "";
     const tag = [f.severity, sheets].filter(Boolean).map(esc).join(" · ");
-    return (tag ? `<span style="font-size:10px;font-weight:700;text-transform:uppercase;color:#64748b">${tag}</span><br>` : "") +
+    return (tag ? `<span style="font-size:11px;color:#6B7280">${tag}</span><br>` : "") +
       nl(head) +
-      (f.evidence ? `<br><span style="color:#64748b">Evidence: ${nl(f.evidence)}</span>` : "") +
-      (f.action ? `<br><span style="color:#64748b">Suggested: ${nl(f.action)}</span>` : "");
+      (f.evidence ? `<br><span style="color:#6B7280">Evidence: ${nl(f.evidence)}</span>` : "") +
+      (f.action ? `<br><span style="color:#6B7280">Suggested: ${nl(f.action)}</span>` : "");
   };
-  if (flags.length) h += `<p style="margin:0 0 4px"><strong>Red flags:</strong></p><ul style="margin:0 0 8px 18px">${flags.map(f => `<li style="margin:0 0 6px">${flagHtml(f)}</li>`).join("")}</ul>`;
-  if (!isRFI && ai.suggestedStamp) h += `<p style="margin:0 0 6px"><strong>Suggested stamp:</strong> ${esc(ai.suggestedStamp)}</p>`;
-  if (ai.suggestedResponse) h += `<p style="margin:0 0 4px"><strong>Suggested ${isRFI ? "response" : "review comments"}:</strong></p><p style="margin:0 0 8px 12px">${nl(ai.suggestedResponse)}</p>`;
-  if (ai.internalNotes) h += `<p style="margin:0 0 4px"><strong>Internal notes — verify before returning:</strong></p><p style="margin:0 0 8px 12px">${nl(ai.internalNotes)}</p>`;
-  if (links.length) h += `<p style="margin:0 0 4px"><strong>References:</strong></p><ul style="margin:0 0 8px 18px">${links.map(l => `<li>${l.kind === "spec" ? "Spec " : ""}<a href="${esc(l.url)}">${esc(l.label || l.url)}</a></li>`).join("")}</ul>`;
+  if (flags.length) h += sub("Red flags") + `<ul style="margin:0 0 0 18px;padding:0">${flags.map(f => `<li style="margin:0 0 6px">${flagHtml(f)}</li>`).join("")}</ul>`;
+  if (!isRFI && ai.suggestedStamp) h += sub("Suggested stamp") + `<div>${esc(ai.suggestedStamp)}</div>`;
+  if (ai.suggestedResponse) h += sub("Suggested " + (isRFI ? "response" : "review comments")) + `<div>${nl(ai.suggestedResponse)}</div>`;
+  if (ai.internalNotes) h += sub("Internal notes &middot; verify before returning") + `<div>${nl(ai.internalNotes)}</div>`;
+  if (links.length) h += sub("References") + `<div style="font-size:12px">${links.map(l => `<a href="${esc(l.url)}" style="color:#1D4ED8">${l.kind === "spec" ? "Spec " : ""}${esc(l.label || l.url)}</a>`).join(" &middot; ")}</div>`;
+  h += `</div>`;
   return h;
 }
 function buildRfiAssignmentEmailHtml({ rfi, project, assignee, inFolderUrl }) {
-  const esc = (s) => String(s || "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" })[c]);
-  const projLabel = [project.projectNumber, project.name].filter(Boolean).join(" — ");
-  const descLine = rfi.description ? `<p><strong>Question:</strong></p><p style="margin-left:12px">${esc(rfi.description).replace(/\n/g, "<br>")}</p>` : "";
-  return `
-    <p>Hi${assignee?.first ? " " + esc(assignee.first) : ""},</p>
-    <p>You have been assigned <b>${esc(rfi.number)}</b> — ${esc(rfi.title || "")} on ${esc(projLabel)}. Due back to the contractor <b>${esc(rfi.dueDate || "—")}</b>.</p>
-    ${caAssignmentSteps({ kind: "rfi", item: rfi, project, folderUrl: inFolderUrl || rfi.spFolderUrl })}
-    <p><strong>Discipline:</strong> ${esc(rfi.discipline || "—")}<br>
-       <strong>From:</strong> ${esc(rfi.from || "—")}</p>
-    ${descLine}
-    ${caAiEmailHtml("rfi", rfi.aiReview)}
-    <p>Thanks,<br>${esc(msalAccount?.name || "")}</p>
-  `.trim();
+  return caAssignmentEmailHtml({ kind: "rfi", item: rfi, project, assignee, folderUrl: inFolderUrl || rfi.spFolderUrl });
 }
 
 // Same shape for Submittals. The "review by" framing matches the typical
 // submittal workflow (assignee reviews, returns with stamp/comments).
 function buildSubAssignmentEmailHtml({ sub, project, assignee, inFolderUrl }) {
-  const esc = (s) => String(s || "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" })[c]);
-  const projLabel = [project.projectNumber, project.name].filter(Boolean).join(" — ");
-  const descLine = sub.fullDescription || sub.description ? `<p><strong>Description:</strong></p><p style="margin-left:12px">${esc(sub.fullDescription || sub.description).replace(/\n/g, "<br>")}</p>` : "";
-  return `
-    <p>Hi${assignee?.first ? " " + esc(assignee.first) : ""},</p>
-    <p>You have been assigned submittal <b>${esc(sub.number)}</b>${sub.specSection ? " (Spec " + esc(sub.specSection) + ")" : ""} — ${esc(sub.description || "")} on ${esc(projLabel)}. Due back to the contractor <b>${esc(sub.dueDate || "—")}</b>.</p>
-    ${caAssignmentSteps({ kind: "sub", item: sub, project, folderUrl: inFolderUrl || sub.spFolderUrl })}
-    <p><strong>Discipline:</strong> ${esc(sub.discipline || "—")}<br>
-       <strong>From:</strong> ${esc(sub.from || "—")}</p>
-    ${descLine}
-    ${caAiEmailHtml("sub", sub.aiReview)}
-    <p>Thanks,<br>${esc(msalAccount?.name || "")}</p>
-  `.trim();
+  return caAssignmentEmailHtml({ kind: "sub", item: sub, project, assignee, folderUrl: inFolderUrl || sub.spFolderUrl });
 }
 
 // ─── DOCX GENERATORS (RFI Response / Submittal Review cover sheets) ─────────
@@ -10980,7 +11030,7 @@ async function buildRfiResponseDocx({ rfi, project, response, dateResponded, sta
     // Must match the ACTUAL uploaded artifact (submitRfiResponse's safeName) —
     // this table is an auditable transmittal record; it used to reference a
     // "<id> Response <date>.pdf" that never existed.
-    const docxFileName = `${(rfi.number || "RFI").replace(/[\\/:*?"<>|]/g, "-")}_Response.docx`;
+    const docxFileName = `${(rfi.number || "RFI").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-")}_Response.docx`;
     return new Table({
       width: { size: 9360, type: WidthType.DXA },
       columnWidths: [800, 1400, 3760, 1100, 1100, 1200],
@@ -11288,7 +11338,7 @@ async function buildSubReviewDocx({ sub, project, comments, stamp, dateReturned,
 
   // Must match the ACTUAL uploaded artifact (submitSubReview's safeName) —
   // same audit-record rationale as the RFI transmittal table.
-  const docxFileName = `${(sub.number || "SUB").replace(/[\\/:*?"<>|]/g, "-")}_Review.docx`;
+  const docxFileName = `${(sub.number || "SUB").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-")}_Review.docx`;
   const contentsTable = new Table({
     width: { size: 9360, type: WidthType.DXA },
     columnWidths: [800, 1400, 3760, 1100, 1100, 1200],
@@ -11765,7 +11815,39 @@ function applyAssigneeSuggestion(kind, reset) {
     (kind === "rfi" ? "(tick everyone who owns the answer)" : "(tick everyone who reviews it)");
 }
 
+// The GC and trade sub on the RFI / submittal forms (fromGc / fromSub, the
+// fields the PMS item window fills in). The GC opens filled with the project's
+// GC: the one most often recorded on its items, else a directory company
+// marked General Contractor or Construction Manager. Both boxes suggest this
+// project's companies.
+function caProjectCompanies(p) {
+  const out = []; const seen = new Set();
+  const add = n => { const v = String(n || "").trim(); const k = v.toLowerCase(); if (v && !seen.has(k)) { seen.add(k); out.push(v); } };
+  if (!p) return out;
+  [...(p.rfis || []), ...(p.submittals || [])].forEach(x => { if (x) { add(x.fromGc); add(x.fromSub); } });
+  (p.directory || []).forEach(d => add(d && d.company));
+  [p.prime, p.clientName, p.owner].forEach(add);
+  return out;
+}
+function caDefaultGc(p) {
+  if (!p) return "";
+  const n = {};
+  [...(p.rfis || []), ...(p.submittals || [])].forEach(x => { if (x && x.fromGc) n[x.fromGc] = (n[x.fromGc] || 0) + 1; });
+  const used = Object.keys(n).sort((a, b) => n[b] - n[a])[0];
+  if (used) return used;
+  const isGc = t => /^(general contractor|construction manager)$/i.test(String(t || "").trim());
+  const types = p.directoryCompanyTypes || {};
+  const hit = (p.directory || []).find(d => d && d.company && (isGc(d.type) || isGc(types[d.company]) || isGc(types[String(d.company).trim().toLowerCase()])));
+  return hit ? String(hit.company).trim() : "";
+}
+function prefillCaCompanies(prefix) {
+  const dl = document.getElementById("caCompanyList");
+  if (dl) dl.innerHTML = caProjectCompanies(selectedProject).map(c => `<option value="${escHtml(c)}"></option>`).join("");
+  const gc = document.getElementById(prefix + "FromGc"); if (gc) gc.value = caDefaultGc(selectedProject);
+  const sb = document.getElementById(prefix + "FromSub"); if (sb) sb.value = "";
+}
 function prefillRfi() {
+  prefillCaCompanies("rfi");
   // getResolvedItemSubject guards against the compose-mode async Subject object
   // (a raw emailItem.subject here saved "[object Object]" as the RFI title).
   document.getElementById("rfiTitle").value = getResolvedItemSubject();
@@ -11855,7 +11937,7 @@ async function doSaveRfi() {
           const token = await getToken();
           const { driveId, libraryUrl: spLibUrl } = await resolveSpIdsFor(freshProject);
           const projFolderName = safeDecodeFolderUrl(freshProject.projectFolderUrl.split("/").pop());
-          const safeRfiNumber = rfiNumber.replace(/[\\/:*?"<>|]/g, "-").trim().slice(0, 80);
+          const safeRfiNumber = rfiNumber.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-").trim().slice(0, 80);
           const rfiPath  = await ensureSpFolderChain(driveId, token, projFolderName, ["RFIs", discCode, safeRfiNumber]);
           // The sidecar rides alongside the upload instead of ahead of it (it never throws).
           const sidecar = writeSpMetadataSidecar(driveId, token, rfiPath, buildAddinMetadata(freshProject, "rfi"));
@@ -11880,6 +11962,8 @@ async function doSaveRfi() {
         description,
         discipline,
         from: fromField,
+        fromGc: (document.getElementById("rfiFromGc")?.value || "").trim(),
+        fromSub: (document.getElementById("rfiFromSub")?.value || "").trim(),
         receivedVia,
         dateReceived: received.toISOString().slice(0, 10),
         dueDate: dueEntered || addBizDays(received, caDueDays(freshProject, "rfi")),
@@ -11981,7 +12065,7 @@ async function uploadEmailToArtifactInFolder({ driveId, libraryUrl, token, artif
     ? snapItem.subject
     : getResolvedItemSubject();
   const subject = (rawSubject || "Email")
-    .replace(/[\\/:*?"<>|]/g, "-")
+    .replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 60);
@@ -12504,7 +12588,7 @@ async function submitRfiResponse() {
       // discipline-coded path is created if it doesn't exist.
       const projFolderName = safeDecodeFolderUrl(selectedProject.projectFolderUrl.split("/").pop());
       const discCode = getDisciplineCode(rfi.discipline);
-      const safeRfiNumber = (rfi.number || "RFI-???").replace(/[\\/:*?"<>|]/g, "-").trim().slice(0, 80);
+      const safeRfiNumber = (rfi.number || "RFI-???").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-").trim().slice(0, 80);
       const outPath = await ensureSpFolderChain(driveId, token, projFolderName, ["RFIs", discCode, safeRfiNumber, "OUT"]);
       const rfiRootPath = outPath.slice(0, -"/OUT".length);
       // /IN is referenced for the email link, not created here — if no IN
@@ -12514,7 +12598,7 @@ async function submitRfiResponse() {
 
       // Upload the DOCX to OUT via the verified attachment path so it gets the
       // same integrity guarantees as everything else.
-      const safeName = `${(rfi.number || "RFI").replace(/[\\/:*?"<>|]/g, "-")}_Response.docx`;
+      const safeName = `${(rfi.number || "RFI").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-")}_Response.docx`;
       const bytes = new Uint8Array(await docxBlob.arrayBuffer());
       docxUploaded = !!(await uploadAttachmentToSharePoint(
         driveId, token, outPath, safeName,
@@ -12731,7 +12815,7 @@ async function doFileToExistingRfi() {
         if (!selectedProject.projectFolderUrl) throw new Error("No SharePoint folder on this project. Create one in the PMS first.");
         const projFolderName = safeDecodeFolderUrl(selectedProject.projectFolderUrl.split("/").pop());
         const discCode = getDisciplineCode(rfi.discipline);
-        const safeRfiNumber = (rfi.number || "RFI-???").replace(/[\\/:*?"<>|]/g, "-").trim().slice(0, 80);
+        const safeRfiNumber = (rfi.number || "RFI-???").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-").trim().slice(0, 80);
         rfiRootPath    = await ensureSpFolderChain(driveId, token, projFolderName, ["RFIs", discCode, safeRfiNumber]);
       }
       // Per-email subfolder under /IN so multiple filed emails coexist.
@@ -12776,6 +12860,7 @@ function nextAutoSubNumber() {
 }
 
 function prefillSub() {
+  prefillCaCompanies("sub");
   // Same compose-mode guard as prefillRfi.
   document.getElementById("subDesc").value = getResolvedItemSubject();
   { const n = document.getElementById("subNumber"); n.value = n.dataset.auto = nextAutoSubNumber(); }
@@ -12852,7 +12937,7 @@ async function doSaveSub() {
           const token = await getToken();
           const { driveId, libraryUrl: spLibUrl } = await resolveSpIdsFor(freshProject);
           const projFolderName = safeDecodeFolderUrl(freshProject.projectFolderUrl.split("/").pop());
-          const safeSubNumber = subNumber.replace(/[\\/:*?"<>|]/g, "-").trim().slice(0, 80);
+          const safeSubNumber = subNumber.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-").trim().slice(0, 80);
           const subPath  = await ensureSpFolderChain(driveId, token, projFolderName, ["Submittals", discCode, safeSubNumber]);
           const sidecar = writeSpMetadataSidecar(driveId, token, subPath, buildAddinMetadata(freshProject, "submittal"));
           const uploadResult = await uploadEmailToArtifactInFolder({
@@ -12876,6 +12961,8 @@ async function doSaveSub() {
         fullDescription, // longer free-form text (the new field)
         discipline,
         from: fromField,
+        fromGc: (document.getElementById("subFromGc")?.value || "").trim(),
+        fromSub: (document.getElementById("subFromSub")?.value || "").trim(),
         receivedVia,
         dateReceived: received.toISOString().slice(0, 10),
         dueDate: dueEntered || addBizDays(received, caDueDays(freshProject, "submittal")),
@@ -13011,6 +13098,7 @@ function showArtifactDone(d, fallbackMsg) {
       }
     } catch (e) { console.warn("[assign-draft] rebuild failed:", e.message); }
     const ok = openComposeDraft(draft);
+    if (ok) { try { const rec = (selectedProject[d.kind === "rfi" ? "rfis" : "submittals"] || []).find(x => x.number === d.number); if (rec) caMarkAssignEmailed(d.kind === "rfi" ? "rfi" : "sub", rec.id, rec.assignedTo || []); } catch (e) { console.warn("[assign-emailed]", e.message); } }
     emailBtn.disabled = true;
     emailBtn.textContent = ok ? "✉ Draft opened" : "✉ Could not open a draft";
   };
@@ -13081,12 +13169,12 @@ async function submitSubReview() {
       // behavior — review transmittal lands at Submittals/<DiscCode>/SUB-NNN/OUT/.
       const projFolderName = safeDecodeFolderUrl(selectedProject.projectFolderUrl.split("/").pop());
       const discCode = getDisciplineCode(sub.discipline);
-      const safeSubNumber = (sub.number || "SUB-???").replace(/[\\/:*?"<>|]/g, "-").trim().slice(0, 80);
+      const safeSubNumber = (sub.number || "SUB-???").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-").trim().slice(0, 80);
       const outPath = await ensureSpFolderChain(driveId, token, projFolderName, ["Submittals", discCode, safeSubNumber, "OUT"]);
       const subRootPath = outPath.slice(0, -"/OUT".length);
       const inPath  = subRootPath + "/IN";
 
-      const safeName = `${(sub.number || "SUB").replace(/[\\/:*?"<>|]/g, "-")}_Review.docx`;
+      const safeName = `${(sub.number || "SUB").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-")}_Review.docx`;
       const bytes = new Uint8Array(await docxBlob.arrayBuffer());
       docxUploaded = !!(await uploadAttachmentToSharePoint(
         driveId, token, outPath, safeName,
@@ -13263,7 +13351,7 @@ async function doFileToExistingSub() {
         if (!selectedProject.projectFolderUrl) throw new Error("No SharePoint folder on this project. Create one in the PMS first.");
         const projFolderName = safeDecodeFolderUrl(selectedProject.projectFolderUrl.split("/").pop());
         const discCode = getDisciplineCode(sub.discipline);
-        const safeSubNumber = (sub.number || "SUB-???").replace(/[\\/:*?"<>|]/g, "-").trim().slice(0, 80);
+        const safeSubNumber = (sub.number || "SUB-???").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-").trim().slice(0, 80);
         subRootPath    = await ensureSpFolderChain(driveId, token, projFolderName, ["Submittals", discCode, safeSubNumber]);
       }
       // Per-email subfolder under /IN so multiple filed emails coexist.
