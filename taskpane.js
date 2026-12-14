@@ -4739,7 +4739,10 @@ function findMilestoneForCurrentEvent() {
     for (const p of allProjects) {
       const m = (p.milestones || []).find(x => !x.cancelled && (
         (uid && x.calendarEventUid && x.calendarEventUid === uid) ||
-        (restId && x.calendarEventId && x.calendarEventId === restId)
+        (restId && x.calendarEventId && x.calendarEventId === restId) ||
+        // Made from this event with the "Create Non-Billable Milestone" card
+        // (createMilestoneFromEvent); iCalUId is the same in every mailbox.
+        (uid && x.sourceCalendarUId && x.sourceCalendarUId === uid)
       ));
       if (m) return { project: p, milestone: m };
     }
@@ -4771,7 +4774,12 @@ function renderMilestoneEventCard() {
   const card = document.getElementById("milestoneEventCard");
   if (!card) return;
   const hit = findMilestoneForCurrentEvent();
-  if (!hit) { card.style.display = "none"; card.innerHTML = ""; return; }
+  if (!hit) {
+    if (currentItemKind === "appointment") { renderCreateMilestoneFromEventCard(card); return; }
+    _nbEventFormFor = null;
+    card.style.display = "none"; card.innerHTML = ""; return;
+  }
+  _nbEventFormFor = null;
   const p = hit.project, m = hit.milestone;
   const esc = s => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const pct = Number(m.pctComplete) || 0;
@@ -4792,6 +4800,190 @@ function renderMilestoneEventCard() {
   card.style.display = "block";
   const btn = document.getElementById("completeMilestoneBtn");
   if (btn) btn.onclick = () => void completeMilestoneFromEvent(p.id, m.id);
+}
+
+// ── Create a non-billable milestone FROM a calendar event ───────────────────
+// A calendar event that is not a PMS milestone gets a "Create Non-Billable
+// Milestone" button. The form picks ANY project (not only the one selected in
+// the pane), prefills the event's subject and date, and can put the milestone
+// on the NYC Shared Calendar. The milestone carries the event's iCalUId as
+// sourceCalendarUId, so reopening this event shows the milestone card.
+//
+// renderMilestoneEventCard runs again whenever the item's async details land;
+// _nbEventFormFor (the Office item the open form belongs to) stops those
+// re-renders from wiping what the user is typing.
+let _nbEventFormFor = null;
+let _nbEventProjectId = "";
+
+function appointmentStartIso() {
+  const toIso = v => {
+    const d = new Date(v);
+    if (Number.isNaN(d.getTime())) return "";
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  };
+  return new Promise(resolve => {
+    const st = emailItem?.start;
+    if (st && typeof st.getAsync === "function") {
+      // Compose mode (organizer editing their own meeting): start is async.
+      try { st.getAsync(r => resolve(r.status === Office.AsyncResultStatus.Succeeded ? toIso(r.value) : "")); }
+      catch { resolve(""); }
+    } else {
+      resolve(st ? toIso(st) : "");
+    }
+  });
+}
+
+function renderCreateMilestoneFromEventCard(card) {
+  if (_nbEventFormFor && _nbEventFormFor === emailItem) return; // form open: keep it
+  _nbEventFormFor = null;
+  card.innerHTML =
+    '<div style="margin:8px 0;padding:10px;background:var(--surface);border:1px solid var(--border);border-radius:8px;">' +
+      '<div style="font-size:11px;color:var(--text-soft);margin-bottom:6px;">📅 This event is not a PMS milestone</div>' +
+      '<button class="btn btn-secondary" id="nbFromEventOpenBtn" style="width:100%;margin-bottom:0;">➕ Create Non-Billable Milestone</button>' +
+    '</div>';
+  card.style.display = "block";
+  const btn = document.getElementById("nbFromEventOpenBtn");
+  if (btn) btn.onclick = () => void openCreateMilestoneFromEventForm();
+}
+
+async function openCreateMilestoneFromEventForm() {
+  const card = document.getElementById("milestoneEventCard");
+  if (!card) return;
+  _nbEventFormFor = emailItem;
+  _nbEventProjectId = selectedProject?.id || "";
+  const esc = s => escHtml(String(s || ""));
+  const inStyle = "width:100%;box-sizing:border-box;background:var(--bg);border:1px solid var(--border-strong);border-radius:5px;color:var(--text);padding:5px 7px;font-size:12px;margin:0 0 8px;";
+  const lbl = t => '<div style="font-size:11px;color:var(--text-soft);font-weight:600;margin-bottom:3px;">' + t + '</div>';
+  const proj = _nbEventProjectId ? allProjects.find(p => p.id === _nbEventProjectId) : null;
+  card.innerHTML =
+    '<div style="margin:8px 0;padding:10px;background:var(--surface);border:1px solid var(--border);border-radius:8px;">' +
+      '<div style="font-size:12px;font-weight:700;color:var(--text);margin-bottom:8px;">New Non-Billable Milestone</div>' +
+      lbl("Project *") +
+      '<input type="text" id="nbEvProjSearch" placeholder="Type project name or number…" autocomplete="off" style="' + inStyle + '" value="' + esc(proj ? projectPickLabel(proj) : "") + '"/>' +
+      '<div id="nbEvProjList" style="display:none;max-height:160px;overflow-y:auto;border:1px solid var(--border);border-radius:5px;margin:-4px 0 8px;background:var(--bg);"></div>' +
+      lbl("Milestone Name *") +
+      '<input type="text" id="nbEvName" maxlength="120" style="' + inStyle + '" value="' + esc((getResolvedItemSubject() || "").trim().slice(0, 80)) + '"/>' +
+      lbl("Due Date *") +
+      '<input type="date" id="nbEvDate" style="' + inStyle + '"/>' +
+      lbl("Notes") +
+      '<input type="text" id="nbEvNotes" placeholder="Optional…" style="' + inStyle + '"/>' +
+      '<label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text);margin:2px 0 2px;cursor:pointer;">' +
+        '<input type="checkbox" id="nbEvSync" checked style="margin:0;"/> 📅 Add to the ' + esc(NYC_CAL_NAME) + '</label>' +
+      '<div style="font-size:10px;color:var(--text-soft);margin:0 0 8px 20px;">Leave unticked if this event is already on that calendar.</div>' +
+      '<div style="display:flex;gap:6px;">' +
+        '<button class="btn btn-primary" id="nbEvSaveBtn" style="flex:1;margin-bottom:0;">💾 Save Milestone</button>' +
+        '<button class="btn btn-ghost" id="nbEvCancelBtn" style="margin-bottom:0;">Cancel</button>' +
+      '</div>' +
+      '<div id="nbEvStatus" class="status-msg"></div>' +
+    '</div>';
+  card.style.display = "block";
+
+  const search = document.getElementById("nbEvProjSearch");
+  const list = document.getElementById("nbEvProjList");
+  search.oninput = () => {
+    _nbEventProjectId = "";
+    const q = search.value.trim().toLowerCase();
+    if (!q) { list.style.display = "none"; list.innerHTML = ""; return; }
+    const hits = (allProjects || []).filter(p => p && !p.archived && (
+      (p.name || "").toLowerCase().includes(q) || (p.projectNumber || "").toLowerCase().includes(q))).slice(0, 30);
+    list.innerHTML = hits.length
+      ? hits.map(p => '<button type="button" data-pid="' + esc(p.id) + '" style="display:block;width:100%;text-align:left;background:transparent;border:none;border-bottom:1px solid var(--border);padding:6px 8px;font-size:12px;color:var(--text);cursor:pointer;">' + esc(projectPickLabel(p)) + '</button>').join("")
+      : '<div style="padding:6px 8px;font-size:12px;color:var(--text-soft);">No projects found</div>';
+    list.style.display = "block";
+  };
+  list.onclick = ev => {
+    const b = ev.target.closest("button[data-pid]");
+    if (!b) return;
+    const p = allProjects.find(x => String(x.id) === b.getAttribute("data-pid"));
+    if (!p) return;
+    _nbEventProjectId = p.id;
+    search.value = projectPickLabel(p);
+    list.style.display = "none"; list.innerHTML = "";
+  };
+  document.getElementById("nbEvSaveBtn").onclick = () => void createMilestoneFromEvent();
+  document.getElementById("nbEvCancelBtn").onclick = () => { _nbEventFormFor = null; renderMilestoneEventCard(); };
+
+  const iso = await appointmentStartIso();
+  const dateEl = document.getElementById("nbEvDate");
+  if (dateEl && !dateEl.value && iso) dateEl.value = iso;
+  // Compose mode: the subject may land after the form opened.
+  const nameEl = document.getElementById("nbEvName");
+  if (nameEl && !nameEl.value) nameEl.value = (getResolvedItemSubject() || "").trim().slice(0, 80);
+  (search.value ? nameEl : search)?.focus();
+}
+
+function projectPickLabel(p) {
+  return (p.projectNumber ? p.projectNumber + " — " : "") + (p.name || "");
+}
+
+async function createMilestoneFromEvent() {
+  const name    = (document.getElementById("nbEvName")?.value || "").trim();
+  const dueDate = document.getElementById("nbEvDate")?.value || "";
+  const notes   = (document.getElementById("nbEvNotes")?.value || "").trim();
+  const sync    = !!document.getElementById("nbEvSync")?.checked;
+  const project = _nbEventProjectId ? allProjects.find(p => p.id === _nbEventProjectId) : null;
+  if (!project) { setStatus("nbEvStatus", "error", "Pick a project from the list."); return; }
+  if (!name)    { setStatus("nbEvStatus", "error", "Please enter a milestone name."); return; }
+  if (!dueDate) { setStatus("nbEvStatus", "error", "Please pick a due date."); return; }
+  if (saveLockBusy("nbEvStatus")) return;
+  _takeSaveLock("saving a milestone");
+  const saveBtn = document.getElementById("nbEvSaveBtn");
+  if (saveBtn) saveBtn.disabled = true;
+  setStatus("nbEvStatus", "info", "⏳ Saving to project…");
+  const d = new Date();
+  const today = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  const uid = currentItemICalUId || "";
+  const milestone = {
+    id:          "addin-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    name,
+    type:        "non-billable",
+    phase:       "NB",
+    startDate:   today,
+    dueDate,
+    pctComplete: 0,
+    status:      "Not Started",
+    fee:         0,
+    notes,
+    cancelled:   false,
+    ...(uid ? { sourceCalendarUId: uid } : {}),
+    ...(emailItem?.itemId ? { sourceItemId: emailItem.itemId } : {}),
+  };
+  try {
+    // Save FIRST, then the calendar event, then patch the eventId in — the
+    // same order as doSaveMilestone, so a failed save never leaves an orphan
+    // event on the firm-wide calendar.
+    await applyLocalChangeAndSave(project.id, fresh => ({
+      ...fresh,
+      milestones: [...(fresh.milestones || []), milestone],
+    }));
+    const saved = allProjects.find(p => p.id === project.id) || project;
+    const projLabel = projectPickLabel(saved);
+    let msg = "✓ Milestone saved to " + projLabel;
+    if (sync) {
+      setStatus("nbEvStatus", "info", "⏳ Adding to the calendar…");
+      const cal = await createMilestoneCalendarEvent(milestone, saved);
+      if (cal.success && cal.eventId) {
+        try {
+          await applyLocalChangeAndSave(project.id, fresh => ({
+            ...fresh,
+            milestones: (fresh.milestones || []).map(m =>
+              m.id === milestone.id ? { ...m, calendarEventId: cal.eventId } : m),
+          }));
+        } catch (e2) { console.warn("milestone eventId patch failed:", e2.message); }
+        msg += " · added to " + (cal.onShared ? NYC_CAL_NAME : "your personal calendar");
+      } else {
+        msg += " (calendar sync failed: " + (cal.error || "unknown error") + ")";
+      }
+    }
+    _nbEventFormFor = null;
+    renderMilestoneEventCard(); // now matches → shows the milestone card
+    setStatus("actionStatus", "success", msg);
+  } catch (e) {
+    if (saveBtn) saveBtn.disabled = false;
+    setStatus("nbEvStatus", "error", "✗ " + humanizeError(e));
+  } finally {
+    _releaseSaveLock();
+  }
 }
 
 async function completeMilestoneFromEvent(projectId, mid) {
