@@ -8432,9 +8432,31 @@ function encodeDrivePath(path) {
 // Retries transient failures and logs non-OK responses — a silently failed
 // create used to surface later as confusing 404s on the uploads into it.
 // Still never throws: the subsequent upload is the authoritative failure signal.
+// Throws when SharePoint did not create the folder: a caller that went on
+// regardless saved a link to a folder that was never there (two submittals,
+// 2026-11-17, every create answered 403).
 async function ensureSpFolder(driveId, token, parentPath, name) {
-  await _createSpFolder(driveId, token, parentPath, name);
-  return parentPath + "/" + name;
+  const safe = spFolderNameSafe(name);
+  const status = await _createSpFolder(driveId, token, parentPath, safe);
+  const refused = spFolderRefusal(status, safe);
+  if (refused) throw new Error(refused);
+  return parentPath + "/" + safe;
+}
+// SharePoint refuses a folder name that ends in a full stop or a space
+// (HTTP 400); a subject cut at 60 characters can end in either.
+function spFolderNameSafe(name) {
+  return String(name == null ? "" : name).replace(/[.\s]+$/, "") || "_";
+}
+// Why a create call did not leave a folder behind, "" when it did. `status`
+// is what _createSpFolder returns. "Graph 403" is the wording humanizeError
+// turns into the permission message.
+function spFolderRefusal(status, name) {
+  if (status === 0 || status === 409 || (status >= 200 && status < 300)) return "";
+  if (status === 403) return "SharePoint refused to create the folder: you do not have permission to add files to this project's library (Graph 403)";
+  if (status === 404) return "The project's folder was not found in SharePoint, so nothing could be filed";
+  if (status === 400) return "SharePoint rejected the folder name \"" + name + "\" (HTTP 400)";
+  if (status === -1) return "Could not reach SharePoint to create the folder";
+  return "SharePoint could not create the folder (HTTP " + status + ")";
 }
 // Folders this pane has seen exist (created, or answered 409) in the last ten
 // minutes. A save used to re-POST "RFIs" and the discipline folder every time,
@@ -8466,7 +8488,8 @@ async function _createSpFolder(driveId, token, parentPath, name) {
 // Tries the DEEPEST folder first: on a job that already has RFIs/<discipline>,
 // creating RFIs/<discipline>/<number> is one call, not three. Graph answers
 // 404 when a parent is missing; then the chain is created top down as before.
-async function ensureSpFolderChain(driveId, token, basePath, names) {
+async function ensureSpFolderChain(driveId, token, basePath, rawNames) {
+  const names = rawNames.map(spFolderNameSafe);
   if (names.length > 1) {
     const parent = [basePath, ...names.slice(0, -1)].join("/");
     const status = await _createSpFolder(driveId, token, parent, names[names.length - 1]);
@@ -9729,7 +9752,7 @@ if (existingRecord) {
     // the live module global — protects against item-switch corruption where
     // bytes from a different email could otherwise be filed under this folder.
     const attCount    = await uploadEmailAndAttachments(driveId, token, targetPath, snapItem);
-    const spFolderUrl = spLibUrl + "/" + encodeURIComponent(projFolderName) + "/Emails/" + encodeURIComponent(emailFolderName);
+    const spFolderUrl = spLibUrl + "/" + targetPath.split("/").map(encodeURIComponent).join("/");
     const msgId = currentMsgId;
     // Capture attachment names from the upload stats so PMS displays them on
     // the saved email card. Names are populated by uploadEmailAndAttachments
@@ -12768,6 +12791,7 @@ async function submitRfiResponse() {
     // the folder will simply be flat — either way, OUT is created inside.
     let outFolderWebUrl = "";
     let docxUploaded = true; // false when the cover sheet PUT to /OUT failed
+    let outFolderError = "";  // why the OUT folder could not be made, if so
     let inFolderWebUrl = "";
     if (selectedProject?.projectFolderUrl) {
       const token = await getToken();
@@ -12781,25 +12805,33 @@ async function submitRfiResponse() {
       const projFolderName = safeDecodeFolderUrl(selectedProject.projectFolderUrl.split("/").pop());
       const discCode = getDisciplineCode(rfi.discipline);
       const safeRfiNumber = (rfi.number || "RFI-???").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-").trim().slice(0, 80);
-      const outPath = await ensureSpFolderChain(driveId, token, projFolderName, ["RFIs", discCode, safeRfiNumber, "OUT"]);
-      const rfiRootPath = outPath.slice(0, -"/OUT".length);
-      // /IN is referenced for the email link, not created here — if no IN
-      // folder exists yet (e.g. PMS-only filings), the chip link 404s, which
-      // is the honest signal.
-      const inPath = rfiRootPath + "/IN";
+      // A refused folder must not stop the response being logged: it is
+      // reported as "did not reach SharePoint" and no link is kept.
+      try {
+        const outPath = await ensureSpFolderChain(driveId, token, projFolderName, ["RFIs", discCode, safeRfiNumber, "OUT"]);
+        const rfiRootPath = outPath.slice(0, -"/OUT".length);
+        // /IN is referenced for the email link, not created here — if no IN
+        // folder exists yet (e.g. PMS-only filings), the chip link 404s, which
+        // is the honest signal.
+        const inPath = rfiRootPath + "/IN";
 
-      // Upload the DOCX to OUT via the verified attachment path so it gets the
-      // same integrity guarantees as everything else.
-      const safeName = `${(rfi.number || "RFI").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-")}_Response.docx`;
-      const bytes = new Uint8Array(await docxBlob.arrayBuffer());
-      docxUploaded = !!(await uploadAttachmentToSharePoint(
-        driveId, token, outPath, safeName,
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        bytes
-      ));
+        // Upload the DOCX to OUT via the verified attachment path so it gets the
+        // same integrity guarantees as everything else.
+        const safeName = `${(rfi.number || "RFI").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-")}_Response.docx`;
+        const bytes = new Uint8Array(await docxBlob.arrayBuffer());
+        docxUploaded = !!(await uploadAttachmentToSharePoint(
+          driveId, token, outPath, safeName,
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          bytes
+        ));
 
-      outFolderWebUrl = spLibUrl + "/" + outPath.split("/").map(encodeURIComponent).join("/");
-      inFolderWebUrl  = spLibUrl + "/" + inPath.split("/").map(encodeURIComponent).join("/");
+        outFolderWebUrl = spLibUrl + "/" + outPath.split("/").map(encodeURIComponent).join("/");
+        inFolderWebUrl  = spLibUrl + "/" + inPath.split("/").map(encodeURIComponent).join("/");
+      } catch (e) {
+        console.warn("[out-folder] not filed:", e.message);
+        outFolderError = humanizeError(e);
+        docxUploaded = false;
+      }
     }
 
     // 4. Update the RFI record in Supabase
@@ -12829,7 +12861,7 @@ async function submitRfiResponse() {
       sp_folder_url: outFolderWebUrl || null,
       files:         docxUploaded ? [{ name: `${rfi.number}_Response.docx`, verified: true, distributionKind: "save-sp" }] : [],
       status:        outFolderWebUrl && docxUploaded ? "success" : "partial",
-      error:         !outFolderWebUrl ? "RFI response logged without SharePoint upload" : (docxUploaded ? null : "Cover sheet DOCX did not upload to OUT"),
+      error:         !outFolderWebUrl ? (outFolderError || "RFI response logged without SharePoint upload") : (docxUploaded ? null : "Cover sheet DOCX did not upload to OUT"),
     };
 
     // 6. Open the draft to the recipients shown in the form (the user saw and
@@ -12843,6 +12875,7 @@ async function submitRfiResponse() {
     setStatus("rfiResponseStatusMsg", "success",
       `✓ ${rfi.number} response logged (status: ${newStatus})` +
       (outFolderWebUrl ? (docxUploaded ? " · DOCX in /OUT" : " · ⚠ DOCX did not upload") : "") +
+      (outFolderError ? " · ⚠ Not filed to SharePoint: " + outFolderError : "") +
       (draftOpened ? " · ✉️ Draft opened" : ""));
 
     // Refresh the main view's chip so it reflects the new status (Responded).
@@ -13352,6 +13385,7 @@ async function submitSubReview() {
 
     let outFolderWebUrl = "";
     let docxUploaded = true; // false when the cover sheet PUT to /OUT failed
+    let outFolderError = "";  // why the OUT folder could not be made, if so
     let inFolderWebUrl = "";
     if (selectedProject?.projectFolderUrl) {
       const token = await getToken();
@@ -13362,20 +13396,28 @@ async function submitSubReview() {
       const projFolderName = safeDecodeFolderUrl(selectedProject.projectFolderUrl.split("/").pop());
       const discCode = getDisciplineCode(sub.discipline);
       const safeSubNumber = (sub.number || "SUB-???").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-").trim().slice(0, 80);
-      const outPath = await ensureSpFolderChain(driveId, token, projFolderName, ["Submittals", discCode, safeSubNumber, "OUT"]);
-      const subRootPath = outPath.slice(0, -"/OUT".length);
-      const inPath  = subRootPath + "/IN";
+      // A refused folder must not stop the response being logged: it is
+      // reported as "did not reach SharePoint" and no link is kept.
+      try {
+        const outPath = await ensureSpFolderChain(driveId, token, projFolderName, ["Submittals", discCode, safeSubNumber, "OUT"]);
+        const subRootPath = outPath.slice(0, -"/OUT".length);
+        const inPath  = subRootPath + "/IN";
 
-      const safeName = `${(sub.number || "SUB").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-")}_Review.docx`;
-      const bytes = new Uint8Array(await docxBlob.arrayBuffer());
-      docxUploaded = !!(await uploadAttachmentToSharePoint(
-        driveId, token, outPath, safeName,
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        bytes
-      ));
+        const safeName = `${(sub.number || "SUB").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-")}_Review.docx`;
+        const bytes = new Uint8Array(await docxBlob.arrayBuffer());
+        docxUploaded = !!(await uploadAttachmentToSharePoint(
+          driveId, token, outPath, safeName,
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          bytes
+        ));
 
-      outFolderWebUrl = spLibUrl + "/" + outPath.split("/").map(encodeURIComponent).join("/");
-      inFolderWebUrl  = spLibUrl + "/" + inPath.split("/").map(encodeURIComponent).join("/");
+        outFolderWebUrl = spLibUrl + "/" + outPath.split("/").map(encodeURIComponent).join("/");
+        inFolderWebUrl  = spLibUrl + "/" + inPath.split("/").map(encodeURIComponent).join("/");
+      } catch (e) {
+        console.warn("[out-folder] not filed:", e.message);
+        outFolderError = humanizeError(e);
+        docxUploaded = false;
+      }
     }
 
     await applyLocalChangeAndSave(selectedProject.id, fresh => ({
@@ -13395,7 +13437,7 @@ async function submitSubReview() {
       sp_folder_url: outFolderWebUrl || null,
       files:         docxUploaded ? [{ name: `${sub.number}_Review.docx`, verified: true, distributionKind: "save-sp" }] : [],
       status:        outFolderWebUrl && docxUploaded ? "success" : "partial",
-      error:         !outFolderWebUrl ? "Submittal review logged without SharePoint upload" : (docxUploaded ? null : "Cover sheet DOCX did not upload to OUT"),
+      error:         !outFolderWebUrl ? (outFolderError || "Submittal review logged without SharePoint upload") : (docxUploaded ? null : "Cover sheet DOCX did not upload to OUT"),
     };
 
     // The draft opens to the recipients shown in the form (seen and editable
@@ -13411,6 +13453,7 @@ async function submitSubReview() {
     setStatus("subReviewStatusMsg", "success",
       `✓ ${sub.number} review logged (stamp: ${stamp})` +
       (outFolderWebUrl ? (docxUploaded ? " · DOCX in /OUT" : " · ⚠ DOCX did not upload") : "") +
+      (outFolderError ? " · ⚠ Not filed to SharePoint: " + outFolderError : "") +
       (draftOpened ? " · ✉️ Draft opened" : ""));
 
     setTimeout(() => {
