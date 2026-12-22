@@ -1482,6 +1482,22 @@ function _applyChipPresenceUiToggles(hasChips) {
     if (el) el.style.display = "none";
   }
 }
+// One email often carries several submittals (a transmittal) or RFIs. The chip
+// row hides the "Log as RFI / Submittal" buttons, which used to leave no way to
+// log a second item once the first was saved and the pane was back on the main
+// view. This row is that way. The kind already logged from this email is
+// offered first. Same phase rule as the Log buttons.
+function logAnotherRowHtml(artifacts, inCA) {
+  if (!inCA || !Array.isArray(artifacts) || artifacts.length === 0) return "";
+  const kinds = artifacts.some(a => a.kind === "sub") && !artifacts.some(a => a.kind === "rfi") ? ["sub", "rfi"]
+    : artifacts.some(a => a.kind === "rfi") && !artifacts.some(a => a.kind === "sub") ? ["rfi", "sub"]
+    : [artifacts[artifacts.length - 1].kind === "rfi" ? "rfi" : "sub", artifacts[artifacts.length - 1].kind === "rfi" ? "sub" : "rfi"];
+  const style = "background:none;color:var(--primary);border:1px dashed var(--border-strong);border-radius:6px;padding:4px 10px;font-size:11px;font-weight:600;cursor:pointer;";
+  const btn = k => `<button type="button" data-action="${k === "rfi" ? "log-another-rfi" : "log-another-sub"}" title="Opens the ${k === "rfi" ? "RFI" : "submittal"} form again for this same email. The one already logged is not changed." style="${style}">➕ Log another ${k === "rfi" ? "RFI" : "submittal"}</button>`;
+  return `<div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;">` +
+    `<span style="font-size:11px;color:var(--text-soft);">More than one in this email?</span>` +
+    kinds.map(btn).join("") + `</div>`;
+}
 function refreshLoggedArtifactChips() {
   try { refreshOpenActionItemChips(); } catch (e) { console.warn("[action-chips]", e.message); }
   const container = document.getElementById("loggedAsArtifactChips");
@@ -1572,7 +1588,8 @@ function refreshLoggedArtifactChips() {
     }
     return `<div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;">${chipHtml}${actionHtml}${assignHtml}</div>`;
   });
-  container.innerHTML = rowsHtml.join("");
+  container.innerHTML = rowsHtml.join("") +
+    logAnotherRowHtml(artifacts, selectedProject.status === "In Construction Administration");
   // Event delegation: one click listener handles all action buttons.
   // Re-binding every refresh is fine since innerHTML wiped previous handlers.
   container.onclick = (ev) => {
@@ -1584,6 +1601,8 @@ function refreshLoggedArtifactChips() {
     else if (action === "log-sub-review") openSubReviewView(id);
     else if (action === "claude-ca-review") openClaudeCaReview(id);
     else if (action === "assign-ca") openChipAssignPanel(btn.getAttribute("data-kind"), id);
+    else if (action === "log-another-rfi") { prefillRfi(); showView("rfiView"); }
+    else if (action === "log-another-sub") { prefillSub(); showView("subView"); }
   };
   // Chips present → the email is logged; the portal banner must not offer it again.
   try { renderPortalIntakeBanner(); } catch (e) {}
