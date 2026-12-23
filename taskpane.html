@@ -8,7 +8,7 @@
   <meta http-equiv="Pragma" content="no-cache"/>
   <meta http-equiv="Expires" content="0"/>
   <title>Setty PMS</title>
-  <script>window.__appVersion = "2026-12-22-log-another-from-email";</script>
+  <script>window.__appVersion = "2026-12-23-answer-ready-hand-to-ca";</script>
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
   <script src="msal-browser-4.30.0.min.js"></script>
   <!-- Which Microsoft sign-in the pane uses: Outlook's own account, or its popup. -->
@@ -1743,6 +1743,9 @@
   <div id="rfiResponseStatusMsg" class="status-msg"></div>
   <button class="btn btn-blue" id="submitRfiResponseBtn">Log response</button>
   <div class="btn-caption">Saves the response, puts the DOCX cover sheet in the RFI's OUT folder, and opens the draft email for you to check and send.</div>
+  <button class="btn btn-green" id="rfiAnswerReadyBtn">✓ Answer ready — hand to CA</button>
+  <div class="btn-caption">Use this instead when CA issues it. Saves your response and emails the CA group; the status stays open and nothing goes to the contractor.</div>
+  <div id="rfiAnswerReadyNote" class="btn-caption" style="color:var(--success);font-weight:600;"></div>
 </div>
 
 <!-- Submittal Review View — same pattern as RFI Response, but with stamp
@@ -1778,6 +1781,9 @@
   <div id="subReviewStatusMsg" class="status-msg"></div>
   <button class="btn btn-purple" id="submitSubReviewBtn">Log review</button>
   <div class="btn-caption">Saves the stamp and comments, puts the DOCX in the submittal's OUT folder, and opens the draft email for you to check and send.</div>
+  <button class="btn btn-green" id="subAnswerReadyBtn">✓ Answer ready — hand to CA</button>
+  <div class="btn-caption">Use this instead when CA issues it. Saves your stamp and comments and emails the CA group; the status stays open and nothing goes to the contractor.</div>
+  <div id="subAnswerReadyNote" class="btn-caption" style="color:var(--success);font-weight:600;"></div>
 </div>
 
 <!-- Dates View -->
@@ -1877,6 +1883,6 @@
   stale JS until the WebView2 cache naturally expires.
 -->
 <datalist id="caCompanyList"></datalist>
-<script src="taskpane.js?v=2026-12-22-log-another-from-email"></script>
+<script src="taskpane.js?v=2026-12-23-answer-ready-hand-to-ca"></script>
 </body>
 </html>
