@@ -1341,16 +1341,30 @@ function openClaudeCaReview(id) {
 // and let the person assign anyway. `force` is the "Assign anyway" re-render.
 // assignEmailed {at, by, to[]} on the item: the assignment email was made (the
 // PMS and the Tracker write and read the same field; nobody can see Send).
+// Returns true once the mark is saved. A refused save is tried again twice
+// (after 3 s and 15 s): on 2026-12-23 the database refused saves for a few
+// minutes, four emails went out and their marks were lost without a word. The
+// caller tells the person when it still could not be saved.
+const CA_MARK_RETRY_MS = [3000, 15000];
+const CA_MARK_NOT_SAVED = "The email is open in Outlook, but the PMS could not record that it was made (the save failed), so the item will read \"Not emailed yet\". Send the email as usual; when the PMS is saving again, open the item there and use Email, Assign to the team, then discard that second draft.";
 async function caMarkAssignEmailed(kind, id, ids) {
-  if (!selectedProject || !id || !(ids || []).length) return;
+  if (!selectedProject || !id || !(ids || []).length) return true;
+  const projectId = selectedProject.id;
   const stamp = { at: new Date().toISOString(), by: (msalAccount && (msalAccount.name || msalAccount.username)) || "(unknown)", to: ids };
-  try {
-    await applyLocalChangeAndSave(selectedProject.id, (p) => {
-      const key = _caListKey(kind);
-      p[key] = (p[key] || []).map(r => r.id === id ? { ...r, assignEmailed: stamp } : r);
-      return p;
-    });
-  } catch (e) { console.warn("[assign-emailed] not recorded:", e.message); }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await applyLocalChangeAndSave(projectId, (p) => {
+        const key = _caListKey(kind);
+        p[key] = (p[key] || []).map(r => r.id === id ? { ...r, assignEmailed: stamp } : r);
+        return p;
+      });
+      return true;
+    } catch (e) {
+      console.warn("[assign-emailed] not recorded (try " + (attempt + 1) + "):", e.message);
+      if (attempt >= CA_MARK_RETRY_MS.length) return false;
+      await new Promise(r => setTimeout(r, CA_MARK_RETRY_MS[attempt]));
+    }
+  }
 }
 // "sent" | "partial" (someone was assigned after the email) | "none".
 function caAssignEmailState(item) {
@@ -1438,10 +1452,10 @@ function openChipAssignPanel(kind, id, force) {
       ? buildRfiAssignmentEmailHtml({ rfi: fresh, project: selectedProject, assignee: recips[0], inFolderUrl: fresh.spFolderUrl })
       : buildSubAssignmentEmailHtml({ sub: fresh, project: selectedProject, assignee: recips[0], inFolderUrl: fresh.spFolderUrl });
     const ok = openComposeDraft({ toList: recips, subject, htmlBody });
-    if (ok) await caMarkAssignEmailed(kind, id, ids);
-    setStatus("actionStatus", ok ? "success" : "error", ok
-      ? `Assigned ${fresh.number || ""} to ${recips.map(r => r.name).join(", ")} — the email is open in Outlook; read it over and send.`
-      : `Assigned ${fresh.number || ""}, but Outlook could not open the draft. Open the item in the PMS and use Email → Assignment there.`);
+    // Say the email is open before the mark is saved: a refused save is retried for up to 18 s.
+    if (ok) setStatus("actionStatus", "success", `Assigned ${fresh.number || ""} to ${recips.map(r => r.name).join(", ")} — the email is open in Outlook; read it over and send.`);
+    else setStatus("actionStatus", "error", `Assigned ${fresh.number || ""}, but Outlook could not open the draft. Open the item in the PMS and use Email → Assignment there.`);
+    if (ok && !(await caMarkAssignEmailed(kind, id, ids))) setStatus("actionStatus", "error", CA_MARK_NOT_SAVED);
     refreshLoggedArtifactChips();
   };
 }
@@ -13407,7 +13421,7 @@ function showArtifactDone(d, fallbackMsg) {
       }
     } catch (e) { console.warn("[assign-draft] rebuild failed:", e.message); }
     const ok = openComposeDraft(draft);
-    if (ok) { try { const rec = (selectedProject[d.kind === "rfi" ? "rfis" : "submittals"] || []).find(x => x.number === d.number); if (rec) caMarkAssignEmailed(d.kind === "rfi" ? "rfi" : "sub", rec.id, rec.assignedTo || []); } catch (e) { console.warn("[assign-emailed]", e.message); } }
+    if (ok) { try { const rec = (selectedProject[d.kind === "rfi" ? "rfis" : "submittals"] || []).find(x => x.number === d.number); if (rec) caMarkAssignEmailed(d.kind === "rfi" ? "rfi" : "sub", rec.id, rec.assignedTo || []).then(saved => { if (!saved) setStatus("actionStatus", "error", CA_MARK_NOT_SAVED); }); } catch (e) { console.warn("[assign-emailed]", e.message); } }
     emailBtn.disabled = true;
     emailBtn.textContent = ok ? "✉ Draft opened" : "✉ Could not open a draft";
   };
