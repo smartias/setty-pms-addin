@@ -373,6 +373,10 @@ function setupEventListeners() {
   if (submitRfiResp) submitRfiResp.onclick = submitRfiResponse;
   const submitSubRev = document.getElementById("submitSubReviewBtn");
   if (submitSubRev) submitSubRev.onclick = submitSubReview;
+  const rfiReadyBtn = document.getElementById("rfiAnswerReadyBtn");
+  if (rfiReadyBtn) rfiReadyBtn.onclick = () => handCaAnswerToCa("rfi");
+  const subReadyBtn = document.getElementById("subAnswerReadyBtn");
+  if (subReadyBtn) subReadyBtn.onclick = () => handCaAnswerToCa("sub");
   document.getElementById("peopleBack").onclick  = () => showView("mainView");
   // Contact form back returns wherever it was opened from — the participant list
   // normally, or the main screen when reached via the enrich-from-signature shortcut.
@@ -12728,6 +12732,64 @@ function _recordCaOutcomeOnSubmit(kind, record, finalText, finalStamp) {
   } catch (e) { console.warn("[aiReview feedback]", e.message); }
 }
 
+// ── "Answer ready - hand to CA" ──────────────────────────────────────────────
+// The engineer's answer is final but someone in CA issues it. Saves the text
+// (and stamp) and sets answerReady {at, by} on the item, the same field the
+// PMS item window and the Tracker set. Status and dates do not change, no
+// DOCX is made and no draft opens. The database emails the CA group when the
+// field appears (setty-pms migration 20261223100000); the pane sends nothing.
+function caAnswerReadyPatch(kind, item, text, stamp, who, nowIso) {
+  const isRFI = kind === "rfi";
+  if (!item) return { error: (isRFI ? "RFI" : "Submittal") + " not found. Refresh and try again." };
+  const open = isRFI ? RFI_OPEN_STATUSES.has(item.status || "Open") : SUB_OPEN_STATUSES.has(item.status || "Received");
+  if (!open) return { error: "This item is already " + (item.status || "closed") + ", so there is nothing to hand over." };
+  const body = String(text || "").trim();
+  if (isRFI && !body) return { error: "Enter the response text first." };
+  if (!isRFI && !body && !(stamp && stamp !== "\u2014")) return { error: "Pick a stamp or enter review comments first." };
+  const answerReady = { at: nowIso, by: who || "(unknown)" };
+  return { patch: isRFI ? { response: body, answerReady } : { stamp: stamp || "\u2014", comments: body, answerReady } };
+}
+// The line under the button: who handed it over, while the item is still open.
+function caAnswerReadyNote(kind, item) {
+  const ar = item && item.answerReady;
+  if (!ar || !ar.at) return "";
+  const open = kind === "rfi" ? RFI_OPEN_STATUSES.has(item.status || "Open") : SUB_OPEN_STATUSES.has(item.status || "Received");
+  if (!open) return "";
+  const mins = Math.max(0, Math.round((Date.now() - (Date.parse(ar.at) || Date.now())) / 60000));
+  return "\u2713 Ready to issue: handed to CA by " + (ar.by || "the engineer") + " " + caAgoLabel(mins) + ".";
+}
+function renderCaAnswerReadyNote(kind, item) {
+  const el = document.getElementById(kind === "rfi" ? "rfiAnswerReadyNote" : "subAnswerReadyNote");
+  if (el) el.textContent = caAnswerReadyNote(kind, item);
+}
+async function handCaAnswerToCa(kind) {
+  const isRFI = kind === "rfi";
+  const statusEl = _caStatusElId(kind);
+  const id = isRFI ? _activeResponseRfiId : _activeReviewSubId;
+  const key = _caListKey(kind);
+  const item = (selectedProject?.[key] || []).find(x => x.id === id);
+  const text = _caRespEl(kind)?.value || "";
+  const stamp = isRFI ? "" : (document.getElementById("subReviewStamp")?.value || "");
+  const made = caAnswerReadyPatch(kind, item, text, stamp, caWhoName(), new Date().toISOString());
+  if (made.error) { setStatus(statusEl, "error", made.error); return; }
+  const btn = document.getElementById(isRFI ? "rfiAnswerReadyBtn" : "subAnswerReadyBtn");
+  if (btn) btn.disabled = true;
+  setStatus(statusEl, "", "\u23F3 Saving\u2026");
+  try {
+    await applyLocalChangeAndSave(selectedProject.id, fresh => ({
+      ...fresh,
+      [key]: (fresh[key] || []).map(x => x.id === id ? { ...x, ...made.patch } : x),
+    }));
+    const rec = _caFindRecord(kind, id); if (rec) Object.assign(rec, made.patch);
+    renderCaAnswerReadyNote(kind, { ...item, ...made.patch });
+    setStatus(statusEl, "success", "\u2713 " + (item.number || "Item") + " saved and handed to CA. The CA group (settyca@setty.com) gets an email. Nothing was sent to the contractor.");
+  } catch (e) {
+    setStatus(statusEl, "error", "Not saved: " + humanizeError(e));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function openRfiResponseView(rfiId) {
   const rfi = (selectedProject?.rfis || []).find(r => r.id === rfiId);
   if (!rfi) { setStatus("rfiResponseStatusMsg", "error", "RFI not found."); return; }
@@ -12743,6 +12805,7 @@ function openRfiResponseView(rfiId) {
   // sent it (or the routed sub), plus the project's distribution list on
   // prime jobs. Editable.
   fillResponseRecipients("rfi", rfi, selectedProject);
+  renderCaAnswerReadyNote("rfi", rfi);
   { const sel = document.getElementById("rfiPendingSub");
     const subs = (selectedProject?.subconsultants || []).filter(s => s && s.id);
     sel.innerHTML = '<option value="">— choose —</option>' + subs.map(s => `<option value="${escHtml(s.id)}">${escHtml(s.firm || s.name || "")}${s.contact ? " · " + escHtml(s.contact) : ""}</option>`).join("");
@@ -12867,6 +12930,8 @@ async function submitRfiResponse() {
         ...(newStatus === "Pending Sub Response" ? {} : { dateResponded }),
         status: newStatus,
         ...routing,
+        // Issued (or closed): the hand-off to CA is done. JSON drops the key.
+        ...(RFI_OPEN_STATUSES.has(newStatus) ? {} : { answerReady: undefined }),
       } : r),
     }));
     // Claude-review feedback ledger: how the final response compares to the
@@ -13365,6 +13430,7 @@ function openSubReviewView(subId) {
   // Required); the select stays editable for the odd case.
   document.getElementById("subReviewStatus").value = subStatusForStamp(stampEl.value);
   fillResponseRecipients("sub", sub, selectedProject);
+  renderCaAnswerReadyNote("sub", sub);
   setStatus("subReviewStatusMsg", "", "");
   // Claude review panel — same pattern as openRfiResponseView.
   { const w = document.getElementById(_caWhyInputId("sub")); if (w) w.value = ""; }
@@ -13447,6 +13513,7 @@ async function submitSubReview() {
         comments,
         dateReturned,
         status: newStatus,
+        ...(SUB_OPEN_STATUSES.has(newStatus) ? {} : { answerReady: undefined }),
       } : s),
     }));
     // Claude-review feedback ledger — see submitRfiResponse.
