@@ -39,7 +39,7 @@ test("making the email is recorded, and the chip row reads it", () => {
   assert.equal(st({ assignedTo: ["a"] }).state, "none");
   assert.deepEqual(st({ assignedTo: ["a"], assignEmailed: { at: "2026-12-11T20:00:00Z", to: ["a"] } }), { state: "sent", date: "12/11" });
   assert.equal(st({ assignedTo: ["a", "b"], assignEmailed: { at: "2026-12-11T20:00:00Z", to: ["a"] } }).state, "partial");
-  assert.match(src, /if \(ok\) await caMarkAssignEmailed\(kind, id, ids\);/);
+  assert.match(src, /if \(ok && !\(await caMarkAssignEmailed\(kind, id, ids\)\)\) setStatus\("actionStatus", "error", CA_MARK_NOT_SAVED\);/);
   assert.equal(src.split("assignEmailed: ").length - 1 >= 3, true);
 });
 
@@ -56,4 +56,22 @@ test("GC and subcontractor are on both forms and saved on the item", () => {
 
 test("a tab in a title cannot reach a SharePoint name", () => {
   assert.ok(!/(?<!\.replace\(\/\[\\u0000-\\u001f\\u007f\]\+\/g, " "\))\.replace\(\/\[\\\\\/:\*\?"<>\|\]\/g, "-"\)/.test(src));
+});
+
+test("a refused save of the emailed mark is retried, then the person is told", async () => {
+  const run = async (failures) => {
+    let calls = 0; const waits = [];
+    const mark = new Function("selectedProject", "msalAccount", "_caListKey", "applyLocalChangeAndSave", "setTimeout", "console",
+      src.slice(src.indexOf("const CA_MARK_RETRY_MS"), src.indexOf("const CA_MARK_NOT_SAVED")) + "async " + fn("caMarkAssignEmailed") + "\nreturn caMarkAssignEmailed;")
+      ({ id: "p1" }, { name: "Sender" }, () => "submittals",
+       async () => { calls++; if (calls <= failures) throw new Error("Supabase 500"); },
+       (f, ms) => { waits.push(ms); f(); }, { warn() {} });
+    return { saved: await mark("sub", "i1", ["a"]), calls, waits };
+  };
+  assert.deepEqual(await run(0), { saved: true, calls: 1, waits: [] });
+  assert.deepEqual(await run(2), { saved: true, calls: 3, waits: [3000, 15000] });
+  assert.deepEqual(await run(9), { saved: false, calls: 3, waits: [3000, 15000] });
+  // Both places that make the email tell the person when it was not saved.
+  assert.equal(src.split("CA_MARK_NOT_SAVED").length - 1, 3);
+  assert.match(src, /could not record that it was made/);
 });
