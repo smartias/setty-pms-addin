@@ -3987,6 +3987,35 @@ async function uploadToProposalFolder(folder, token, name, contentType, bytes) {
   if (res.status === 403) return "you do not have permission to add files to the Proposals library";
   return "SharePoint answered HTTP " + res.status;
 }
+// Second way to get an open email's attachment files: straight from the
+// mailbox (Graph), for the ones Outlook itself did not hand over. Outlook's
+// own call fails on some files (large ones, and some desktop builds) without
+// saying why. want: Set of spSafeFileName(name).toLowerCase(). Returns the same
+// shape as getOfficeFileAttachments; [] when the mailbox cannot be read.
+async function mailboxFileAttachments(item, token, want) {
+  try {
+    const restId = Office.context.mailbox.convertToRestId(item.itemId, Office.MailboxEnums.RestVersion.v2_0);
+    const base = "/me/messages/" + restId + "/attachments";
+    const list = await graphFetch("GET", base + "?$select=name,id,contentType,size,isInline&$top=100", null, token, { timeoutMs: 30000 });
+    const out = [], seen = new Set();
+    for (const a of (list && list.value) || []) {
+      const k = spSafeFileName(a.name || "").toLowerCase();
+      if (!a.id || a.isInline || !want.has(k) || seen.has(k)) continue;
+      if (a["@odata.type"] && a["@odata.type"] !== "#microsoft.graph.fileAttachment") continue;
+      seen.add(k);
+      try {
+        const res = await fetchWithRetry("https://graph.microsoft.com/v1.0" + base + "/" + a.id + "/$value",
+          { headers: { "Authorization": "Bearer " + token } }, { label: "proposal attachment $value" });
+        if (!res.ok) { console.warn("[proposal-attachments] mailbox download", a.name, res.status); continue; }
+        out.push({ name: a.name, contentType: a.contentType || "application/octet-stream", bytes: new Uint8Array(await res.arrayBuffer()) });
+      } catch (e) { console.warn("[proposal-attachments] mailbox download failed:", a.name, e && e.message); }
+    }
+    return out;
+  } catch (e) {
+    console.warn("[proposal-attachments] mailbox fallback failed:", e && e.message);
+    return [];
+  }
+}
 let _proposalFiling = false, _proposalFileMsg = null; // { key, kind, text } shown in the row
 // Files the open email's attachments into the proposal folder. item and project
 // are captured by the caller, so switching emails mid-upload cannot misfile.
@@ -4004,7 +4033,17 @@ async function fileRequestAttachments(project, item) {
     const plan = proposalAttachmentPlan(openEmailAttachmentNames(item), folder.names, SIGNATURE_IMAGE_NAME_RE);
     if (!plan.toUpload.length) { say("ok", "✓ The attachments are already in the Proposals folder."); telemetryEnd(tel, "ok"); return; }
     const want = new Set(plan.toUpload.map(n => spSafeFileName(n).toLowerCase()));
-    const files = (await getOfficeFileAttachments(item)).filter(f => want.has(spSafeFileName(f.name).toLowerCase()));
+    let files = [];
+    try { files = (await getOfficeFileAttachments(item)).filter(f => want.has(spSafeFileName(f.name).toLowerCase())); }
+    catch (e) { console.warn("[proposal-attachments] Outlook attachment read failed:", e && e.message); }
+    // Anything Outlook did not hand over is fetched from the mailbox instead.
+    const have = new Set(files.map(f => spSafeFileName(f.name).toLowerCase()));
+    const missing = new Set([...want].filter(k => !have.has(k)));
+    if (missing.size) {
+      const more = await mailboxFileAttachments(item, token, missing);
+      tel.detail.fromMailbox = more.length;
+      files = files.concat(more);
+    }
     const done = [], failed = [], uploaded = [];
     const got = new Set();
     for (const f of files) {
@@ -4026,7 +4065,7 @@ async function fileRequestAttachments(project, item) {
       date: item.dateTimeCreated,
     }, msalAccount && (msalAccount.name || msalAccount.username)));
     const stampNote = unstamped.length ? " The file description could not be added to " + unstamped.join("; ") + "." : "";
-    plan.toUpload.forEach(n => { if (!got.has(spSafeFileName(n).toLowerCase())) failed.push(n + " (Outlook did not hand over the file)"); });
+    plan.toUpload.forEach(n => { if (!got.has(spSafeFileName(n).toLowerCase())) failed.push(n + " (could not get the file from Outlook or the mailbox)"); });
     tel.detail.filed = done.length; tel.detail.failed = failed.length;
     if (failed.length) {
       say("warn", "⚠ " + (done.length ? done.length + " filed. " : "") + "Not filed: " + failed.join("; ") + ". Save " + (failed.length > 1 ? "them" : "it") + " into the Proposals folder by hand." + stampNote);
