@@ -3745,6 +3745,27 @@ function companyLookupPattern(name) {
   const words = (String(name || "").match(/[A-Za-z0-9]{3,}/g) || []).filter(w => !/^(and|the|llp|llc|inc|pllc|dpc|corp|ltd)$/i.test(w));
   return "*" + esc(words[0] || String(name || "").trim()) + "*";
 }
+// The PostgREST filter for that read: the pattern against the company's name,
+// its legal name and its AKA list (client->>aka is the list as text).
+function companyLookupFilter(pattern) {
+  const q = '"' + String(pattern).replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
+  return "or=" + encodeURIComponent("(client->>name.ilike." + q + ",client->>legalName.ilike." + q + ",client->>aka.ilike." + q + ")");
+}
+// Which directory row a company name refers to, or undefined for a new company.
+function pickDirectoryCompany(rows, target) {
+  const list = (rows || []).filter(r => r && r.client && r.client.name);
+  const t = String(target || "").trim().toLowerCase();
+  const ts = companySquashName(target);
+  if (!t) return undefined;
+  const others = r => [r.client.legalName].concat(Array.isArray(r.client.aka) ? r.client.aka : []).filter(Boolean);
+  return list.find(r => r.client.name.trim().toLowerCase() === t)
+    || list.find(r => ts && companySquashName(r.client.name) === ts)
+    || list.find(r => ts && others(r).some(a => companySquashName(a) === ts))
+    || list.find(r => {
+         const n = companySquashName(r.client.name);
+         return ts.length >= 3 && n.length >= 3 && (n.startsWith(ts) || ts.startsWith(n));
+       });
+}
 function pipelinePrimeOf(project) {
   if (!project || isProjectAwarded(project)) return "";
   const pick = [project.prime, project.clientName].map(v => String(v || "").trim()).find(v => v && !isSettyFirm(v));
@@ -15541,26 +15562,20 @@ async function doSaveContact() {
       // containing % _ * match literally, and wrap in wildcards so DB names
       // with stray whitespace padding still come back. The .find() below
       // remains the authority (same trim/lowercase equality as before).
-      const queryUrl = SUPABASE_URL + "/rest/v1/pms_clients?select=id,client,version&client->>name=ilike." + encodeURIComponent(companyLookupPattern(targetCompany));
-      const all = await fetch(queryUrl, { headers: SB_HEADERS });
+      // The read also looks in the company's other names (legalName, aka), so
+      // "SCA" finds the School Construction Authority. If the server refuses
+      // that wider filter, the name-only read still runs.
+      const pat = companyLookupPattern(targetCompany);
+      const base = SUPABASE_URL + "/rest/v1/pms_clients?select=id,client,version&";
+      let all = await fetch(base + companyLookupFilter(pat), { headers: SB_HEADERS });
+      if (!all.ok) all = await fetch(base + "client->>name=ilike." + encodeURIComponent(pat), { headers: SB_HEADERS });
       if (!all.ok) throw new Error("pms_clients GET HTTP " + all.status);
       const rows = await all.json();
-      let existing = (rows || []).find(r => r.client?.name && r.client.name.trim().toLowerCase() === targetCompany.toLowerCase());
-      // Exact match failed → normalized fallbacks before concluding "new
-      // company". Squash punctuation/spacing/legal suffixes (LLP, PC, …),
-      // then allow prefix containment: "OGS" ≈ "OGS - New York State",
-      // "Code Green" ≈ "Code Green Solutions". Exact-only matching is what
-      // created the second OGS row in the Global Directory (June 2026).
-      // Mirrors companySquash()/findDuplicateCompanies() in SettyPMS.html.
-      if (!existing) {
-        const squashName = companySquashName;
-        const targetSquash = squashName(targetCompany);
-        existing = (rows || []).find(r => targetSquash && squashName(r.client?.name) === targetSquash)
-          || (rows || []).find(r => {
-               const n = squashName(r.client?.name);
-               return targetSquash.length >= 3 && n.length >= 3 && (n.startsWith(targetSquash) || targetSquash.startsWith(n));
-             });
-      }
+      // Exact name, then the same firm spelled another way, then one of its
+      // other names, then prefix containment ("OGS" ≈ "OGS - New York
+      // State"). Exact-only matching is what created the second OGS row in
+      // the Global Directory (June 2026).
+      const existing = pickDirectoryCompany(rows, targetCompany);
       resolvedCompany = existing?.client?.name || targetCompany;
       if (existing) {
         const ec = existing.client;

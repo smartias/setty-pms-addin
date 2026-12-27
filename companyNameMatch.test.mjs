@@ -15,8 +15,8 @@ const grab = name => {
   return m[0];
 };
 const ctx = {};
-vm.runInNewContext(["companySquashName", "companyLookupPattern"].map(grab).join("\n") +
-  "\nthis.squash = companySquashName; this.pattern = companyLookupPattern;", ctx);
+vm.runInNewContext(["companySquashName", "companyLookupPattern", "companyLookupFilter", "pickDirectoryCompany"].map(grab).join("\n") +
+  "\nthis.squash = companySquashName; this.pattern = companyLookupPattern; this.filter = companyLookupFilter; this.pick = pickDirectoryCompany;", ctx);
 
 test("& and + read as and; punctuation and legal suffixes are ignored", () => {
   const want = ctx.squash("Perkins and Will");
@@ -34,7 +34,23 @@ test("the directory read asks for the first real word, so another spelling is st
   assert.equal(ctx.pattern("A_B"), "*A\\_B*", "LIKE wildcards in the fallback are escaped");
 });
 
-test("the contact save uses both", () => {
-  assert.ok(src.includes('encodeURIComponent(companyLookupPattern(targetCompany))'));
-  assert.ok(src.includes("const squashName = companySquashName;"));
+test("the read looks in the name, the legal name and the AKA list, and falls back to the name alone", () => {
+  assert.equal(decodeURIComponent(ctx.filter("*SCA*")), 'or=(client->>name.ilike."*SCA*",client->>legalName.ilike."*SCA*",client->>aka.ilike."*SCA*")');
+  assert.ok(src.includes('let all = await fetch(base + companyLookupFilter(pat), { headers: SB_HEADERS });'));
+  assert.ok(src.includes('if (!all.ok) all = await fetch(base + "client->>name=ilike." + encodeURIComponent(pat), { headers: SB_HEADERS });'));
+  assert.ok(src.includes("const existing = pickDirectoryCompany(rows, targetCompany);"));
+});
+
+test("a name picks the directory company by exact name, spelling, other name, then prefix", () => {
+  const row = (name, extra) => ({ id: name, client: Object.assign({ name }, extra) });
+  const rows = [row("Scalable Design"), row("School Construction Authority - New York City", { aka: ["SCA", "NYC SCA"] }),
+    row("Ayon Studio", { legalName: "AYON Studio Architecture . Preservation, P.C." }), row("Perkins and Will"), row("OGS - New York State")];
+  assert.equal(ctx.pick(rows, "SCA").id, "School Construction Authority - New York City");
+  assert.equal(ctx.pick(rows, "nyc sca").id, "School Construction Authority - New York City");
+  assert.equal(ctx.pick(rows, "Ayon Studio Architecture Preservation PC").id, "Ayon Studio");
+  assert.equal(ctx.pick(rows, "Perkins&Will").id, "Perkins and Will");
+  assert.equal(ctx.pick(rows, "OGS").id, "OGS - New York State");
+  assert.equal(ctx.pick(rows, "scalable design").id, "Scalable Design");
+  assert.equal(ctx.pick(rows, "Brand New Firm"), undefined);
+  assert.equal(ctx.pick(rows, ""), undefined);
 });
