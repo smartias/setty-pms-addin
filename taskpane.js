@@ -1804,6 +1804,20 @@ function refreshEmailSavedIndicator(animate = false) {
         linkEl.onclick = null;
       }
     }
+    // "Have Claude read the attachments" sits on this card, beside the folder
+    // link: only once the files are in SharePoint (Claude reads them there) and
+    // only on an awarded project (a pipeline project has the proposal row).
+    const readEl = confirmation.querySelector("#scReadAttachmentsLink");
+    if (readEl) {
+      const projAtDraw = selectedProject;
+      if (wasFiledToSharePoint && attCount && attCount > 0 && isProjectAwarded(projAtDraw)) {
+        readEl.style.display = "flex";
+        readEl.onclick = (e) => { e.preventDefault(); openExternalUrl(attachmentsReadUrl(projAtDraw)); };
+      } else {
+        readEl.style.display = "none";
+        readEl.onclick = null;
+      }
+    }
     confirmation.style.display = "flex";
     // Animation only on a fresh save click — silent on email reopen so the card
     // feels like a stable "saved" state, not a celebration that happens twice.
@@ -14931,7 +14945,35 @@ function openSelectedProjectExplorer() {
 // Proposal drafting stays in the PMS Scope tab. Each entry is a prefilled
 // claude.ai/new URL whose first line is the trigger phrasing of the matching
 // claude.ai skill; still just the $0 URL hand-off pattern.
-// "Read this email's attachments" (Ask Claude menu, awarded projects): Claude
+// The sentence that tells Claude which email is open (read mode only).
+function openEmailLead() {
+  // Current email context. Read mode only: compose items expose subject as an
+  // async OBJECT, not a string — same guard as the compose-subject crash fixes.
+  let emailLead = "I'll paste the email or chain below, or give you the sender and subject so you " +
+    "can find it in the project's filed email history.";
+  try {
+    const item = Office.context.mailbox.item;
+    const subj = item && typeof item.subject === "string" ? item.subject.trim() : "";
+    if (subj) {
+      const fromName = (item.from && (item.from.displayName || item.from.emailAddress)) || "";
+      const recvd = item.dateTimeCreated ? new Date(item.dateTimeCreated).toISOString().slice(0, 10) : "";
+      emailLead = "The email is \"" + subj + "\"" + (fromName ? " from " + fromName : "") +
+        (recvd ? ", dated " + recvd : "") + ". Find it and the rest of its thread in the " +
+        "project's filed email history (search the subject with RE/FW stripped); if it isn't " +
+        "filed I'll paste it.";
+    }
+  } catch (e) { /* keep the generic lead */ }
+  return emailLead;
+}
+// The "read this email's attachments" chat for the open email (the saved-email
+// card's link). Signature pictures are left out of the list.
+function attachmentsReadUrl(project) {
+  const label = (project.projectNumber ? project.projectNumber + " " : "") + (project.name || "this project");
+  let names = [];
+  try { names = proposalAttachmentPlan(openEmailAttachmentNames(emailItem), [], SIGNATURE_IMAGE_NAME_RE).toUpload; } catch (e) { /* the prompt works without the names */ }
+  return "https://claude.ai/new?q=" + encodeURIComponent(attachmentReadPromptLines(label, openEmailLead(), names).join("\n"));
+}
+// "Have Claude read the attachments" (the saved-email card, awarded projects): Claude
 // opens the attachments filed with the email and says what each one is and
 // what it asks of us. It reads and reports only: the prompt forbids saving
 // anything to the PMS. Pure (askClaudeAttachments.test.mjs).
@@ -14962,22 +15004,7 @@ function buildAskClaudeMenuEntries() {
   const label = (project.projectNumber ? project.projectNumber + " " : "") + (project.name || "this project");
   const promptUrl = lines => "https://claude.ai/new?q=" + encodeURIComponent(lines.join("\n"));
 
-  // Current email context. Read mode only: compose items expose subject as an
-  // async OBJECT, not a string — same guard as the compose-subject crash fixes.
-  let emailLead = "I'll paste the email or chain below, or give you the sender and subject so you " +
-    "can find it in the project's filed email history.";
-  try {
-    const item = Office.context.mailbox.item;
-    const subj = item && typeof item.subject === "string" ? item.subject.trim() : "";
-    if (subj) {
-      const fromName = (item.from && (item.from.displayName || item.from.emailAddress)) || "";
-      const recvd = item.dateTimeCreated ? new Date(item.dateTimeCreated).toISOString().slice(0, 10) : "";
-      emailLead = "The email is \"" + subj + "\"" + (fromName ? " from " + fromName : "") +
-        (recvd ? ", dated " + recvd : "") + ". Find it and the rest of its thread in the " +
-        "project's filed email history (search the subject with RE/FW stripped); if it isn't " +
-        "filed I'll paste it.";
-    }
-  } catch (e) { /* keep the generic lead */ }
+  const emailLead = openEmailLead();
 
   const emailResponseUrl = () => promptUrl([
     "Help me respond to an email on " + label + ".",
@@ -14992,12 +15019,6 @@ function buildAskClaudeMenuEntries() {
     "reply. Flag anything touching scope, fee, or schedule commitments for my judgment " +
     "instead of answering it for me.",
   ]);
-
-  const attachmentsUrl = () => {
-    let names = [];
-    try { names = proposalAttachmentPlan(openEmailAttachmentNames(emailItem), [], SIGNATURE_IMAGE_NAME_RE).toUpload; } catch (e) { /* the prompt works without the names */ }
-    return promptUrl(attachmentReadPromptLines(label, emailLead, names));
-  };
 
   const meetingPrepUrl = () => promptUrl([
     "Prep me for my next meeting on " + label + ".",
@@ -15036,7 +15057,6 @@ function buildAskClaudeMenuEntries() {
   const entries = [
     { icon: "💬", title: "Ask about this job", desc: "Briefing: what needs attention, risks, next steps", url: () => jobcardAskUrl },
     { icon: "✉️", title: "Help me respond to this email", desc: "Thread history, recommended reply, next steps", url: emailResponseUrl },
-    { icon: "📎", title: "Read this email's attachments", desc: "What each file is, what it asks of us, what needs action", url: attachmentsUrl },
     { icon: "📅", title: "Prep my next meeting", desc: "Per-item status, decisions, open questions, sources", url: meetingPrepUrl },
     { icon: "✅", title: "Build the open items log", desc: "Assumptions and awaited items for the next deliverable", url: openItemsUrl },
     { icon: "🧾", title: "Build the billing sheet", desc: "Invoice instructions, work this cycle, unpaid invoices, unapproved changes", url: billingUrl },
