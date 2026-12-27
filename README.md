@@ -62,7 +62,8 @@ for emails saved earlier or logged automatically. A file already in the folder
 is never replaced, signature pictures are skipped, and a refused upload is named
 (`proposalIntakeButton.test.mjs`).
 
-**Ask Claude menu (awarded projects):** "Read this email's attachments" opens
+**Saved-email card (awarded projects):** once an email with attachments is saved
+to SharePoint, the "✓ Saved" card carries "Have Claude read the attachments". It opens
 Claude to read the files filed with the open email and say what each one is,
 what it asks of Setty and what needs action. It reads only; nothing is saved to
 the PMS (`askClaudeAttachments.test.mjs`).

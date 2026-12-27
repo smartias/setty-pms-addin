@@ -1,4 +1,4 @@
-// Ask Claude menu: "Read this email's attachments" (awarded projects).
+// "Have Claude read the attachments" on the saved-email card (awarded projects).
 //
 //   node --test askClaudeAttachments.test.mjs
 import { strict as assert } from "node:assert";
@@ -36,9 +36,14 @@ test("it is a read only, and flags scope, fee, schedule and cost for the person"
   assert.ok(encodeURIComponent(text).length < 6000);
 });
 
-test("the menu carries the entry", () => {
-  const menu = fn("buildAskClaudeMenuEntries");
-  assert.ok(menu.includes(`title: "Read this email's attachments"`));
-  assert.ok(menu.includes("url: attachmentsUrl"));
-  assert.ok(menu.includes("attachmentReadPromptLines(label, emailLead, names)"));
+test("the action is on the saved-email card, not in the menu", () => {
+  const html = readFileSync(new URL("./taskpane.html", import.meta.url), "utf8");
+  assert.ok(html.includes('id="scReadAttachmentsLink"'));
+  assert.ok(html.indexOf('id="scReadAttachmentsLink"') > html.indexOf('id="saveConfirmation"'));
+  const card = fn("refreshEmailSavedIndicator");
+  // Only once the files are in SharePoint, and only on an awarded project.
+  assert.ok(card.includes("if (wasFiledToSharePoint && attCount && attCount > 0 && isProjectAwarded(projAtDraw)) {"));
+  assert.ok(card.includes("openExternalUrl(attachmentsReadUrl(projAtDraw))"));
+  assert.ok(fn("attachmentsReadUrl").includes("attachmentReadPromptLines(label, openEmailLead(), names)"));
+  assert.ok(!fn("buildAskClaudeMenuEntries").includes("attachments"), "one place only");
 });
