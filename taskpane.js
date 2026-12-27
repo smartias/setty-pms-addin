@@ -15042,14 +15042,19 @@ function attachmentsReadUrl(project) {
   const label = (project.projectNumber ? project.projectNumber + " " : "") + (project.name || "this project");
   let names = [];
   try { names = proposalAttachmentPlan(openEmailAttachmentNames(emailItem), [], SIGNATURE_IMAGE_NAME_RE).toUpload; } catch (e) { /* the prompt works without the names */ }
-  return "https://claude.ai/new?q=" + encodeURIComponent(attachmentReadPromptLines(label, openEmailLead(), names).join("\n"));
+  const now = new Date(); // the person's own date, not UTC
+  const today = now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0") + "-" + String(now.getDate()).padStart(2, "0");
+  return "https://claude.ai/new?q=" + encodeURIComponent(attachmentReadPromptLines(label, openEmailLead(), names, today).join("\n"));
 }
 // "Have Claude read the attachments" (the saved-email card, awarded projects): Claude
 // opens the attachments filed with the email and says what each one is and
-// what it asks of us. It reads and reports only: the prompt forbids saving
-// anything to the PMS. Pure (askClaudeAttachments.test.mjs).
+// what it asks of us, then saves that read as ONE Markdown file beside the
+// attachments ("Claude read - <date>.md", through the connector's
+// upload_document, never over a file). Nothing else is written. Pure
+// (askClaudeAttachments.test.mjs).
 // names: the open email's file attachments, signature pictures already out.
-function attachmentReadPromptLines(label, emailLead, names) {
+function attachmentReadPromptLines(label, emailLead, names, today) {
+  const readName = "Claude read - " + (/^\d{4}-\d{2}-\d{2}$/.test(String(today || "")) ? today : new Date().toISOString().slice(0, 10)) + ".md";
   const list = (names || []).map(n => String(n || "").trim()).filter(Boolean).slice(0, 15);
   return [
     "Read the attachments on an email for " + label + " and tell me what they are and what needs doing.",
@@ -15067,7 +15072,14 @@ function attachmentReadPromptLines(label, emailLead, names) {
     "fits what the project record already has (an open RFI or submittal, a meeting decision, the " +
     "current drawing set). Flag anything touching scope, fee, schedule or construction cost for " +
     "my judgment. Quote the page or sheet for each point, and say \"not stated\" where a document " +
-    "is silent. This is a read only: do not save, log or change anything in the PMS.",
+    "is silent. If the email's folder already holds a \"Claude read\" file, read it first and say what is new.",
+    "",
+    "Last, save your read as a file beside the attachments so it is there next time: upload_document " +
+    "with the itemId of one of the attachments you read, name \"" + readName + "\", and the read as " +
+    "Markdown, starting with the email's subject, sender and date and the names of the files you read. " +
+    "Never overwrite: if that name is taken, add \" (2)\" before the extension. If the upload is refused, " +
+    "say so and give me the read here. Save that one file and nothing else: do not log or change " +
+    "anything in the PMS, and do not touch any other file.",
   ].filter((l, i, arr) => l !== "" || arr[i - 1] !== "");
 }
 function buildAskClaudeMenuEntries() {
