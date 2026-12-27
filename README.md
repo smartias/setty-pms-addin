@@ -74,7 +74,9 @@ also carries the email's subject, sender and date.
 **Saved-email card (awarded projects):** once an email with attachments is saved
 to SharePoint, the "✓ Saved" card carries "Have Claude read the attachments". It opens
 Claude to read the files filed with the open email and say what each one is,
-what it asks of Setty and what needs action. It reads only; nothing is saved to
+what it asks of Setty and what needs action, then save that read as one file
+beside them, "Claude read - <date>.md", through the connector's
+`upload_document` (never over a file). Nothing else is written, and nothing in
 the PMS (`askClaudeAttachments.test.mjs`).
 
 Open any email in Outlook. Click **Setty PMS** in the ribbon.
