@@ -14931,6 +14931,32 @@ function openSelectedProjectExplorer() {
 // Proposal drafting stays in the PMS Scope tab. Each entry is a prefilled
 // claude.ai/new URL whose first line is the trigger phrasing of the matching
 // claude.ai skill; still just the $0 URL hand-off pattern.
+// "Read this email's attachments" (Ask Claude menu, awarded projects): Claude
+// opens the attachments filed with the email and says what each one is and
+// what it asks of us. It reads and reports only: the prompt forbids saving
+// anything to the PMS. Pure (askClaudeAttachments.test.mjs).
+// names: the open email's file attachments, signature pictures already out.
+function attachmentReadPromptLines(label, emailLead, names) {
+  const list = (names || []).map(n => String(n || "").trim()).filter(Boolean).slice(0, 15);
+  return [
+    "Read the attachments on an email for " + label + " and tell me what they are and what needs doing.",
+    "",
+    emailLead,
+    list.length ? "Its attachments: " + list.join("; ") + "." : "",
+    "",
+    "Use the Setty PMS connector: find the email with search_emails and open it with read_email, " +
+    "then read every filed attachment end to end with read_document (view_drawing for a drawing). " +
+    "If read_email says an attachment was not filed, name it and tell me to press Save to " +
+    "SharePoint on that email in Outlook, or to attach the file here; do not guess at its contents.",
+    "",
+    "Then give me, for each attachment: what it is (and its date or revision), what it changes or " +
+    "asks of Setty, and any date it sets. After that: what needs action and by when, and how it " +
+    "fits what the project record already has (an open RFI or submittal, a meeting decision, the " +
+    "current drawing set). Flag anything touching scope, fee, schedule or construction cost for " +
+    "my judgment. Quote the page or sheet for each point, and say \"not stated\" where a document " +
+    "is silent. This is a read only: do not save, log or change anything in the PMS.",
+  ].filter((l, i, arr) => l !== "" || arr[i - 1] !== "");
+}
 function buildAskClaudeMenuEntries() {
   const project = selectedProject;
   const label = (project.projectNumber ? project.projectNumber + " " : "") + (project.name || "this project");
@@ -14966,6 +14992,12 @@ function buildAskClaudeMenuEntries() {
     "reply. Flag anything touching scope, fee, or schedule commitments for my judgment " +
     "instead of answering it for me.",
   ]);
+
+  const attachmentsUrl = () => {
+    let names = [];
+    try { names = proposalAttachmentPlan(openEmailAttachmentNames(emailItem), [], SIGNATURE_IMAGE_NAME_RE).toUpload; } catch (e) { /* the prompt works without the names */ }
+    return promptUrl(attachmentReadPromptLines(label, emailLead, names));
+  };
 
   const meetingPrepUrl = () => promptUrl([
     "Prep me for my next meeting on " + label + ".",
@@ -15004,6 +15036,7 @@ function buildAskClaudeMenuEntries() {
   const entries = [
     { icon: "💬", title: "Ask about this job", desc: "Briefing: what needs attention, risks, next steps", url: () => jobcardAskUrl },
     { icon: "✉️", title: "Help me respond to this email", desc: "Thread history, recommended reply, next steps", url: emailResponseUrl },
+    { icon: "📎", title: "Read this email's attachments", desc: "What each file is, what it asks of us, what needs action", url: attachmentsUrl },
     { icon: "📅", title: "Prep my next meeting", desc: "Per-item status, decisions, open questions, sources", url: meetingPrepUrl },
     { icon: "✅", title: "Build the open items log", desc: "Assumptions and awaited items for the next deliverable", url: openItemsUrl },
     { icon: "🧾", title: "Build the billing sheet", desc: "Invoice instructions, work this cycle, unpaid invoices, unapproved changes", url: billingUrl },
