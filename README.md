@@ -54,8 +54,12 @@ is not awarded yet, the pane shows "Have Claude set up the proposal". It opens
 Claude with a prompt that reads the email and the project's Proposals folder
 through the Setty PMS connector and stages the facts with `save_proposal_intake`;
 the person ticks and applies them in the PMS (Proposal section, "Set up from the
-request"). The pane writes nothing for this, and it files no attachments on a
-pipeline project: the row says so when the email had any
+request"). A pipeline project has no project folder, so a hand "Save to Project"
+there also puts the email's attachments into the project's proposal folder
+(`project.proposalFolderUrl`, in the Proposals library) so Claude can read the
+RFP. The row shows what is still missing and has a "File N attachments" button
+for emails saved earlier or logged automatically. A file already in the folder
+is never replaced, signature pictures are skipped, and a refused upload is named
 (`proposalIntakeButton.test.mjs`).
 
 Open any email in Outlook. Click **Setty PMS** in the ribbon.

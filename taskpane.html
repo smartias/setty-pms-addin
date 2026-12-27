@@ -8,7 +8,7 @@
   <meta http-equiv="Pragma" content="no-cache"/>
   <meta http-equiv="Expires" content="0"/>
   <title>Setty PMS</title>
-  <script>window.__appVersion = "2026-12-27-proposal-intake-button";</script>
+  <script>window.__appVersion = "2026-12-27-proposal-attachments-autofile";</script>
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
   <script src="msal-browser-4.30.0.min.js"></script>
   <!-- Which Microsoft sign-in the pane uses: Outlook's own account, or its popup. -->
@@ -1288,6 +1288,7 @@
     <div id="proposalIntakeText" style="font-weight:600;margin-bottom:6px;"></div>
     <button class="btn btn-primary" id="proposalIntakeBtn" style="width:100%;">📥 Have Claude set up the proposal</button>
     <div id="proposalIntakeNote" style="display:none;margin-top:6px;color:var(--warn);"></div>
+    <button class="btn" id="proposalFileBtn" style="display:none;width:100%;margin-top:6px;background:#fff;border:1px solid var(--primary);color:var(--primary);font-weight:700;"></button>
     <a href="#" id="proposalIntakeOpenPms" style="display:inline-block;margin-top:6px;color:var(--primary);font-weight:700;text-decoration:none;">Open the project in the PMS →</a>
   </div>
 
@@ -1894,6 +1895,6 @@
   stale JS until the WebView2 cache naturally expires.
 -->
 <datalist id="caCompanyList"></datalist>
-<script src="taskpane.js?v=2026-12-27-proposal-intake-button"></script>
+<script src="taskpane.js?v=2026-12-27-proposal-attachments-autofile"></script>
 </body>
 </html>

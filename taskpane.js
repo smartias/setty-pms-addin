@@ -439,6 +439,7 @@ function setupEventListeners() {
   document.getElementById("askClaudeBtn").onclick = askClaudeAboutSelectedProject;
   document.getElementById("openDashboardBtn").onclick = openPmsDashboard;
   { const b = document.getElementById("proposalIntakeBtn"); if (b) b.onclick = openProposalIntakeChat;
+    const f = document.getElementById("proposalFileBtn"); if (f) f.onclick = () => { void fileRequestAttachments(selectedProject, emailItem); };
     const l = document.getElementById("proposalIntakeOpenPms"); if (l) l.onclick = (e) => { e.preventDefault(); if (selectedProject) openExternalUrl(PMS_PROJECT_BASE_URL + encodeURIComponent(selectedProject.id)); }; }
   // Quick text + templates — clipboard-based, no Outlook compose API needed.
   // Event delegation on the parent: click any .btn-quick → copy its template.
@@ -3725,31 +3726,211 @@ function isProjectAwarded(project) {
 // applied in the PMS (Proposal section, "Set up from the request").
 // Pure (proposalIntakeButton.test.mjs slices both functions out).
 // saved: the filed-email row for the open email on this project, or null.
-function proposalIntakeState(project, pipeline, saved, attCount) {
+// att: where the email's attachments stand (proposalAttachmentStatus):
+// { status: "none" | "filed" | "checking" | "nofolder" | "missing", missing: n }.
+function proposalIntakeState(project, pipeline, saved, att) {
   if (!project || !pipeline) return { show: false };
   const applied = project.rfpIntake && project.rfpIntake.appliedAt ? String(project.rfpIntake.appliedAt).slice(0, 10) : "";
   if (!saved) {
     return {
       show: true, canRun: false, label: "📥 Have Claude set up the proposal",
-      text: "New request? Press Save to Project first. Then Claude can read it and fill in the PMS record for you.",
-      note: "",
+      text: "New request? Press Save to Project first. Its attachments go to the project's Proposals folder, then Claude can read it all and fill in the PMS record for you.",
+      note: "", noteKind: "", fileLabel: "",
     };
   }
-  // The filed row's names leave out signature pictures, so they win over the
-  // live count; the live count is the fallback for a row with no names.
-  const names = Array.isArray(saved.attachmentNames) ? saved.attachmentNames.length : 0;
-  const n = names || (saved.hasAttachments ? Math.max(1, Number(attCount) || 0) : 0);
-  const notFiled = n > 0 && !saved.spFolderUrl;
+  const a = att || { status: "none", missing: 0 };
+  const n = Number(a.missing) || 0;
+  let note = "", noteKind = "", fileLabel = "";
+  if (a.status === "missing" && n > 0) {
+    note = "⚠ " + n + " attachment" + (n > 1 ? "s are" : " is") + " not in the project's Proposals folder yet, so Claude cannot read " + (n > 1 ? "them" : "it") + ".";
+    noteKind = "warn";
+    fileLabel = "📎 File " + n + " attachment" + (n > 1 ? "s" : "") + " to the Proposals folder";
+  } else if (a.status === "nofolder") {
+    note = "⚠ This project has no proposal folder yet, so the attachments have nowhere to go. Create it in the PMS (Overview tab, Proposal Folder), then come back to this email.";
+    noteKind = "warn";
+  } else if (a.status === "filed") {
+    note = "✓ The attachments are filed where Claude can read them.";
+    noteKind = "ok";
+  } else if (a.status === "checking") {
+    note = "Checking the Proposals folder for the attachments…";
+    noteKind = "info";
+  }
   return {
     show: true, canRun: true,
     label: applied ? "📥 Have Claude read the request again" : "📥 Have Claude set up the proposal",
     text: applied
       ? "This project's record was set up from the request on " + applied + ". A new read replaces the staged one; nothing changes until you tick and Apply in the PMS."
       : "This email is saved. Next: Claude reads it and stages the facts (client, dates, contacts, scope) for you to tick in the PMS.",
-    note: notFiled
-      ? "⚠ The attachment" + (n > 1 ? "s were" : " was") + " not filed: a pipeline project keeps the email text only. Save the RFP / RFQ file" + (n > 1 ? "s" : "") + " into the project's Proposals folder in SharePoint, or Claude will ask you for " + (n > 1 ? "them" : "it") + "."
-      : "",
+    note, noteKind, fileLabel,
   };
+}
+// ── Request attachments → the project's Proposals folder ────────────────────
+// A pipeline project has no project folder, so "Save to Project" keeps the
+// email text only. The RFP / RFQ is usually an attachment, and Claude can read
+// it only from SharePoint, so the files go into the proposal folder the PMS
+// made (project.proposalFolderUrl). Rules: the folder is found by GETting that
+// link (never assembled), a file already there by that name is never replaced
+// or renamed over (it is left and counted as "already there"), and a refused
+// upload is named, not swallowed.
+// The name a file gets in SharePoint (same cleaning as the email uploader).
+function spSafeFileName(name) {
+  return String(name || "attachment").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-").trim() || "attachment";
+}
+// Pure. names: attachment names as Outlook gives them; existing: names in the
+// folder. Signature pictures are left out; a repeated name is filed once.
+function proposalAttachmentPlan(names, existing, signatureRe) {
+  const have = new Set((existing || []).map(n => String(n || "").toLowerCase()));
+  const seen = new Set(), toUpload = [], already = [];
+  for (const raw of names || []) {
+    const name = String(raw || "").trim();
+    if (!name || (signatureRe && signatureRe.test(name))) continue;
+    const key = spSafeFileName(name).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    (have.has(key) ? already : toUpload).push(name);
+  }
+  return { toUpload, already };
+}
+// Pure. att status for the row from what is known so far. listing: the
+// folder's file names, null while unread, or { error } when it could not be read.
+function proposalAttachmentStatus(project, saved, names, listing, signatureRe) {
+  const plan = proposalAttachmentPlan(names, [], signatureRe);
+  if (!plan.toUpload.length) return { status: "none", missing: 0 };
+  if (saved && saved.spFolderUrl) return { status: "filed", missing: 0 };
+  if (!project || !project.proposalFolderUrl) return { status: "nofolder", missing: 0 };
+  if (!listing) return { status: "checking", missing: 0 };
+  if (!Array.isArray(listing)) return { status: "missing", missing: plan.toUpload.length };
+  const left = proposalAttachmentPlan(names, listing, signatureRe).toUpload.length;
+  return left ? { status: "missing", missing: left } : { status: "filed", missing: 0 };
+}
+// Pure. The drive-root-relative path of a folder item Graph returned.
+function driveItemRootPath(item) {
+  const parent = String((item && item.parentReference && item.parentReference.path) || "");
+  const i = parent.indexOf("root:");
+  if (i < 0 || !item || !item.name) return "";
+  let dir = parent.slice(i + 5);
+  try { dir = decodeURIComponent(dir); } catch (e) { /* a literal % in a folder name */ }
+  return (dir.replace(/\/+$/, "") + "/" + item.name).replace(/^\/+/, "");
+}
+const _proposalFolders = new Map(); // project id -> { at, driveId, id, path, webUrl, names }
+const PROPOSAL_FOLDER_MS = 10 * 60 * 1000;
+function openEmailAttachmentNames(item) {
+  const it = item || emailItem;
+  if (!it || !Array.isArray(it.attachments)) return [];
+  return it.attachments
+    .filter(a => a.attachmentType === Office.MailboxEnums.AttachmentType.File && !a.isInline)
+    .map(a => a.name || "");
+}
+// The Proposals library on the NYC Projects site (the same id the PMS creates
+// proposal folders in, SP_PROPOSALS_DRIVE_ID in SettyPMS.html). Its folders
+// sit at the library's root, named by the PMS.
+const SP_PROPOSALS_DRIVE_ID = "b!ZARYqukTtE6K1Mpv9bngAehneskb-yNKopp1Ol1X1BD05MwIg6LcTbBQFEDE4JKC";
+// Pure. The folder's name: the last segment of its link, decoded.
+function proposalFolderNameFromUrl(url) {
+  const clean = String(url || "").split(/[?#]/)[0].replace(/\/+$/, "");
+  const last = clean.slice(clean.lastIndexOf("/") + 1);
+  if (!last || !/^https:\/\//i.test(clean)) return "";
+  try { return decodeURIComponent(last); } catch (e) { return last; }
+}
+// GET the proposal folder behind project.proposalFolderUrl and list its files.
+// Looked up by name at the root of the Proposals library, where the PMS makes
+// them; a link that points elsewhere is resolved through Graph's shares route.
+async function loadProposalFolder(project, token, force) {
+  const hit = _proposalFolders.get(project.id);
+  if (!force && hit && hit.names && hit.url === project.proposalFolderUrl && Date.now() - hit.at < PROPOSAL_FOLDER_MS) return hit;
+  const select = "?$select=id,name,webUrl,folder,parentReference";
+  let item = null;
+  const name = proposalFolderNameFromUrl(project.proposalFolderUrl);
+  if (name) {
+    try { item = await graphFetch("GET", "/drives/" + SP_PROPOSALS_DRIVE_ID + "/root:/" + encodeDrivePath(name) + select, null, token); }
+    catch (e) { if (!/Graph 404/.test(String(e && e.message))) throw e; }
+  }
+  if (!item) {
+    const b64 = btoa(unescape(encodeURIComponent(String(project.proposalFolderUrl)))).replace(/=+$/, "").replace(/\//g, "_").replace(/\+/g, "-");
+    try { item = await graphFetch("GET", "/shares/u!" + b64 + "/driveItem" + select, null, token); }
+    catch (e) { throw new Error("The project's proposal folder was not found in SharePoint. Check the Proposal Folder link on the project's Overview tab in the PMS. (" + String(e && e.message || e).slice(0, 80) + ")"); }
+  }
+  if (!item || !item.id || !item.folder) throw new Error("The project's Proposal Folder link does not open a SharePoint folder. Check it on the project's Overview tab in the PMS.");
+  const driveId = item.parentReference && item.parentReference.driveId;
+  const path = driveItemRootPath(item);
+  if (!driveId || !path) throw new Error("Could not work out where the proposal folder is in SharePoint.");
+  const names = [];
+  let next = "/drives/" + driveId + "/items/" + item.id + "/children?$select=name&$top=200";
+  for (let page = 0; next && page < 10; page++) {
+    const res = await graphFetch("GET", next, null, token);
+    (res && res.value || []).forEach(c => { if (c && c.name) names.push(c.name); });
+    const link = res && res["@odata.nextLink"];
+    next = link ? link.replace("https://graph.microsoft.com/v1.0", "") : "";
+  }
+  const out = { at: Date.now(), url: project.proposalFolderUrl, driveId, id: item.id, path, webUrl: item.webUrl || project.proposalFolderUrl, names };
+  _proposalFolders.set(project.id, out);
+  return out;
+}
+// One file, never over an existing one. Returns "" when filed, else why not.
+async function uploadToProposalFolder(folder, token, name, contentType, bytes) {
+  const safe = spSafeFileName(name);
+  if (bytes.length > SP_SIMPLE_UPLOAD_MAX) {
+    // The upload session renames on a clash, so it cannot replace either.
+    const ok = await uploadLargeAttachmentToSharePoint(folder.driveId, token, folder.path, safe, contentType, bytes);
+    return ok ? "" : "the upload did not complete";
+  }
+  const res = await fetchWithRetry("https://graph.microsoft.com/v1.0/drives/" + folder.driveId + "/root:/" +
+    encodeDrivePath(folder.path + "/" + safe) + ":/content?@microsoft.graph.conflictBehavior=fail", {
+    method: "PUT",
+    headers: { "Authorization": "Bearer " + token, "Content-Type": contentType || "application/octet-stream" },
+    body: bytes,
+  }, { label: "graph proposal upload" });
+  if (res.ok) return "";
+  if (res.status === 409) return "already";
+  if (res.status === 403) return "you do not have permission to add files to the Proposals library";
+  return "SharePoint answered HTTP " + res.status;
+}
+let _proposalFiling = false, _proposalFileMsg = null; // { key, kind, text } shown in the row
+// Files the open email's attachments into the proposal folder. item and project
+// are captured by the caller, so switching emails mid-upload cannot misfile.
+async function fileRequestAttachments(project, item) {
+  if (_proposalFiling || !project || !item) return;
+  _proposalFiling = true;
+  const key = project.id + "|" + item.itemId;
+  const say = (kind, text) => { _proposalFileMsg = { key, kind, text }; refreshProposalIntakeRow(); };
+  const tel = telemetryBegin("proposal-attachments", { project_id: project.id });
+  try {
+    if (!project.proposalFolderUrl) throw new Error("This project has no proposal folder yet. Create it in the PMS (Overview tab, Proposal Folder) first.");
+    say("info", "⏳ Filing the attachments to the Proposals folder…");
+    const token = await getToken();
+    const folder = await loadProposalFolder(project, token, true);
+    const plan = proposalAttachmentPlan(openEmailAttachmentNames(item), folder.names, SIGNATURE_IMAGE_NAME_RE);
+    if (!plan.toUpload.length) { say("ok", "✓ The attachments are already in the Proposals folder."); telemetryEnd(tel, "ok"); return; }
+    const want = new Set(plan.toUpload.map(n => spSafeFileName(n).toLowerCase()));
+    const files = (await getOfficeFileAttachments(item)).filter(f => want.has(spSafeFileName(f.name).toLowerCase()));
+    const done = [], failed = [];
+    const got = new Set();
+    for (const f of files) {
+      const k = spSafeFileName(f.name).toLowerCase();
+      if (got.has(k)) continue;
+      got.add(k);
+      let why;
+      try { why = await uploadToProposalFolder(folder, token, f.name, f.contentType, f.bytes); }
+      catch (e) { why = (e && e.message) || "the upload failed"; }
+      if (why === "" || why === "already") { done.push(f.name); folder.names.push(spSafeFileName(f.name)); }
+      else failed.push(f.name + " (" + why + ")");
+    }
+    plan.toUpload.forEach(n => { if (!got.has(spSafeFileName(n).toLowerCase())) failed.push(n + " (Outlook did not hand over the file)"); });
+    tel.detail.filed = done.length; tel.detail.failed = failed.length;
+    if (failed.length) {
+      say("warn", "⚠ " + (done.length ? done.length + " filed. " : "") + "Not filed: " + failed.join("; ") + ". Save " + (failed.length > 1 ? "them" : "it") + " into the Proposals folder by hand.");
+      telemetryEnd(tel, "partial", new Error(failed.join("; ")));
+    } else {
+      say("ok", "✓ " + done.length + " attachment" + (done.length > 1 ? "s" : "") + " filed to the Proposals folder. Claude can read " + (done.length > 1 ? "them" : "it") + " now.");
+      telemetryEnd(tel, "ok");
+    }
+  } catch (e) {
+    say("warn", "⚠ The attachments were not filed: " + humanizeError(e));
+    telemetryEnd(tel, "error", e);
+  } finally {
+    _proposalFiling = false;
+    refreshProposalIntakeRow();
+  }
 }
 // email: { subject, from, date } of the open message; any may be "".
 function buildProposalIntakeUrl(project, email) {
@@ -3774,19 +3955,47 @@ function buildProposalIntakeUrl(project, email) {
 function refreshProposalIntakeRow() {
   const row = document.getElementById("proposalIntakeRow");
   if (!row) return;
-  let st = { show: false };
+  let st = { show: false }, key = "";
   try {
-    const pipeline = !!selectedProject && !isProjectAwarded(selectedProject);
-    const saved = (pipeline && emailItem && emailItem.itemId) ? findSavedEmailRecord(selectedProject, getCurrentMessageRecordId()) : null;
-    st = proposalIntakeState(selectedProject, pipeline, saved, emailFileAttachmentCount());
+    const project = selectedProject;
+    const pipeline = !!project && !isProjectAwarded(project);
+    const saved = (pipeline && emailItem && emailItem.itemId) ? findSavedEmailRecord(project, getCurrentMessageRecordId()) : null;
+    let att = { status: "none", missing: 0 };
+    if (saved) {
+      key = project.id + "|" + emailItem.itemId;
+      const names = openEmailAttachmentNames(emailItem);
+      const hit = _proposalFolders.get(project.id);
+      const fresh = hit && hit.url === project.proposalFolderUrl && Date.now() - hit.at < PROPOSAL_FOLDER_MS;
+      att = proposalAttachmentStatus(project, saved, names, fresh ? (hit.names || hit) : null, SIGNATURE_IMAGE_NAME_RE);
+      if (att.status === "checking") {
+        // Read the folder once, then draw again. A failure is kept (as an
+        // error entry) so this does not loop; the File button retries.
+        getToken().then(t => loadProposalFolder(project, t, true))
+          .catch(e => { console.warn("[proposal-intake] folder not read:", e && e.message); _proposalFolders.set(project.id, { at: Date.now(), url: project.proposalFolderUrl, error: String(e && e.message || e) }); })
+          .then(() => refreshProposalIntakeRow());
+      }
+    }
+    st = proposalIntakeState(project, pipeline, saved, att);
   } catch (e) { console.warn("[proposal-intake] row not refreshed:", e && e.message); }
   row.style.display = st.show ? "block" : "none";
   if (!st.show) return;
   const btn = document.getElementById("proposalIntakeBtn");
+  const fileBtn = document.getElementById("proposalFileBtn");
   const note = document.getElementById("proposalIntakeNote");
   document.getElementById("proposalIntakeText").textContent = st.text;
   if (btn) { btn.textContent = st.label; btn.disabled = !st.canRun; }
-  if (note) { note.textContent = st.note || ""; note.style.display = st.note ? "block" : "none"; }
+  // What the last filing said wins over the computed note for the same email.
+  const msg = _proposalFileMsg && _proposalFileMsg.key === key && (_proposalFiling || st.noteKind !== "ok" || _proposalFileMsg.kind === "ok") ? _proposalFileMsg : null;
+  const text = msg ? msg.text : st.note, kind = msg ? msg.kind : st.noteKind;
+  if (note) {
+    note.textContent = text || "";
+    note.style.display = text ? "block" : "none";
+    note.style.color = kind === "warn" ? "var(--warn)" : kind === "ok" ? "#1f6b33" : "inherit";
+  }
+  if (fileBtn) {
+    fileBtn.textContent = st.fileLabel || "";
+    fileBtn.style.display = st.fileLabel && !_proposalFiling ? "block" : "none";
+  }
 }
 function openProposalIntakeChat() {
   if (!selectedProject) return;
@@ -10203,6 +10412,12 @@ async function _doSaveToProjectRecordOnly(quiet = false) {
     if (!quiet) recordSaveAndCelebrate();
     refreshEmailSavedIndicator(!quiet);
     ok = true;
+    // A request saved to a pipeline project by hand: its attachments go to the
+    // proposal folder so Claude can read the RFP. Not on a quiet auto-log (the
+    // row's File button covers those), and never awaited: the email is filed.
+    if (!quiet && attachmentNames.length > 0 && !isProjectAwarded(projAtSave) && projAtSave.proposalFolderUrl) {
+      void fileRequestAttachments(projAtSave, snapItem);
+    }
     if (quiet) _autoFiledLog[msgId] = { projectId: projAtSave.id, projectName: projAtSave.name || "", at: Date.now() };
   } catch (e) {
     failErr = e;
