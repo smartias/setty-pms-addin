@@ -476,12 +476,13 @@ function setupEventListeners() {
       if (!q) { dropdown.style.display = "none"; return; }
       const matches = allProjects.filter(p =>
         (p.name || "").toLowerCase().includes(q) ||
-        (p.projectNumber || "").toLowerCase().includes(q)
+        (p.projectNumber || "").toLowerCase().includes(q) ||
+        pipelinePrimeOf(p).toLowerCase().includes(q)
       ).slice(0, 10);
       if (!matches.length) { dropdown.style.display = "none"; return; }
       dropdown.innerHTML = matches.map(p => `
         <div class="proj-option" data-id="${escHtml(p.id)}">
-          <div class="proj-num">${escHtml(p.projectNumber || "")}</div>
+          <div class="proj-num">${escHtml(projectSmallLabel(p))}</div>
           <div class="proj-name">${escHtml(p.name || "")}</div>
         </div>
       `).join("");
@@ -3722,6 +3723,29 @@ async function getSharedConversationTag(conversationId) {
     return null;
   }
 }
+// The small line over a project's name in the picker, the suggestions and the
+// selected badge. An awarded project shows its number, as it always has. A
+// PIPELINE project shows who the pursuit is with ("with BuildCo"): the same
+// job can be pursued with several primes, each its own record, and a pursuit
+// often has no number yet. Falls back to the client, then the number.
+function pipelinePrimeOf(project) {
+  if (!project || isProjectAwarded(project)) return "";
+  const pick = [project.prime, project.clientName].map(v => String(v || "").trim()).find(v => v && !isSettyFirm(v));
+  return pick || "";
+}
+function projectSmallLabel(project) {
+  if (!project) return "";
+  const prime = pipelinePrimeOf(project);
+  return prime ? "with " + prime : String(project.projectNumber || "");
+}
+function selectedProjectBadgeLabel(project) {
+  if (!project) return "";
+  if (isProjectAwarded(project)) return "✓ " + (project.projectNumber ? project.projectNumber + " — " : "") + (project.name || "");
+  const prime = pipelinePrimeOf(project);
+  return "✓ " + (!prime && project.projectNumber ? project.projectNumber + " — " : "") + (project.name || "") +
+    " (Pipeline" + (prime ? " · with " + prime : "") + ")";
+}
+
 function isProjectAwarded(project) {
   if (!project) return true;
   const explicit = [project.awarded, project.isAwarded, project.is_awarded].find(v => typeof v === "boolean");
@@ -4908,11 +4932,10 @@ function setSelectedProject(project, persistForEmail = false) {
   const clearBtn = document.getElementById("clearProjectTagBtn");
   if (badge) {
     if (selectedProject) {
-      const pipelineTag = isProjectAwarded(selectedProject) ? "" : " (Pipeline)";
       if (badgeText) {
-        badgeText.textContent = "✓ " + (selectedProject.projectNumber ? selectedProject.projectNumber + " — " : "") + selectedProject.name + pipelineTag;
+        badgeText.textContent = selectedProjectBadgeLabel(selectedProject);
       } else {
-        badge.textContent = "✓ " + (selectedProject.projectNumber ? selectedProject.projectNumber + " — " : "") + selectedProject.name + pipelineTag;
+        badge.textContent = selectedProjectBadgeLabel(selectedProject);
       }
       badge.style.display = "flex";
       if (clearBtn) clearBtn.style.display = "inline";
@@ -6915,7 +6938,7 @@ function renderProjectSuggestions() {
       : "";
     return `
     <button type="button" class="suggestion-chip" data-id="${escHtml(r.project.id)}">
-      <div class="sc-num">${escHtml(r.project.projectNumber || "")}${teamTag}</div>
+      <div class="sc-num">${escHtml(projectSmallLabel(r.project))}${teamTag}</div>
       <div class="sc-name">${escHtml(r.project.name || "")}</div>
       <div class="sc-reason">${escHtml(r.reasons.join(" · "))}</div>
     </button>
@@ -14973,6 +14996,9 @@ function updateIntegrationButtons() {
   off(document.getElementById("logNoteBtn"), noNote);
   off(document.getElementById("sendToTeamsBtn"), noTeams);
 }
+function spFolderHintWanted(project) {
+  return !!project && isProjectAwarded(project) && !project.projectFolderUrl;
+}
 function updateProjectQuickLinks() {
   const spBtn = document.getElementById("openSpFolderBtn");
   const wrap = document.getElementById("projectQuickLinks");
@@ -14986,9 +15012,10 @@ function updateProjectQuickLinks() {
   if (wrap) wrap.style.display = selectedProject ? "grid" : "none";
   // Pre-emptive hint when the selected project has no SharePoint folder yet.
   // Catches the user before they click "Save to SharePoint" and hit the
-  // existing block-on-click error.
+  // existing block-on-click error. AWARDED projects only: a pipeline project
+  // gets its project folder at award, so on a pursuit the hint is noise.
   if (spHint) {
-    spHint.style.display = (selectedProject && !selectedProject.projectFolderUrl) ? "block" : "none";
+    spHint.style.display = spFolderHintWanted(selectedProject) ? "block" : "none";
   }
   updateIntegrationButtons();
   applyPipelineUiRules();
