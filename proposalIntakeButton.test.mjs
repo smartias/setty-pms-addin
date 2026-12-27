@@ -121,10 +121,10 @@ test("the folder's path comes from what Graph returned, not from the link", () =
 
 // The filing run against a fake SharePoint: the real functions, stubbed network.
 function filing(env) {
-  const body = ["spSafeFileName", "proposalAttachmentPlan", "driveItemRootPath", "proposalFolderNameFromUrl", "openEmailAttachmentNames", "loadProposalFolder", "attachmentDescription", "stampAttachmentDescriptions", "uploadToProposalFolder", "fileRequestAttachments"].map(fn).join("\n");
+  const body = ["spSafeFileName", "proposalAttachmentPlan", "driveItemRootPath", "proposalFolderNameFromUrl", "openEmailAttachmentNames", "mailboxFileAttachments", "loadProposalFolder", "attachmentDescription", "stampAttachmentDescriptions", "uploadToProposalFolder", "fileRequestAttachments"].map(fn).join("\n");
   const says = [];
   const run = new Function("env", "says", `
-    const Office = { MailboxEnums: { AttachmentType: { File: "file" } } };
+    const Office = { MailboxEnums: { AttachmentType: { File: "file" }, RestVersion: { v2_0: "v2" } }, context: { mailbox: { convertToRestId: id => "rest-" + id } } };
     const SIGNATURE_IMAGE_NAME_RE = ${SIG.toString()};
     const SP_SIMPLE_UPLOAD_MAX = 4 * 1024 * 1024, PROPOSAL_FOLDER_MS = 600000, SP_PROPOSALS_DRIVE_ID = "PD";
     const _proposalFolders = new Map();
@@ -204,7 +204,32 @@ test("filing: a file Outlook does not hand over is named, not dropped", async ()
     getOfficeFileAttachments: async () => [], uploadLargeAttachmentToSharePoint: async () => true,
   });
   await t.run({ id: "p1", proposalFolderUrl: "https://x/y" }, { itemId: "i", attachments: [att("RFQ.pdf")] });
-  assert.match(t.says[t.says.length - 1], /RFQ\.pdf \(Outlook did not hand over the file\)/);
+  assert.match(t.says[t.says.length - 1], /RFQ\.pdf \(could not get the file from Outlook or the mailbox\)/);
+});
+
+test("filing: a file Outlook does not hand over is fetched from the mailbox", async () => {
+  const puts = [], gets = [];
+  const t = filing({
+    graphFetch: async (m, path) => path.includes("/me/messages/")
+      ? { value: [
+          { "@odata.type": "#microsoft.graph.fileAttachment", id: "A1", name: "RFQ Document.pdf", contentType: "application/pdf", isInline: false },
+          { "@odata.type": "#microsoft.graph.fileAttachment", id: "A2", name: "Other.pdf", contentType: "application/pdf", isInline: false },
+          { "@odata.type": "#microsoft.graph.fileAttachment", id: "A3", name: "Small.pdf", contentType: "application/pdf", isInline: false } ] }
+      : path.includes("$select=id,name") ? { id: "F1", name: "P", folder: {}, parentReference: { driveId: "D1", path: "/drives/D1/root:" } } : { value: [] },
+    fetchWithRetry: async (url, init) => {
+      if (url.includes("/$value")) { gets.push(url); return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(7) }; }
+      if (init.method === "PUT") puts.push(url);
+      return { ok: true, status: 201 };
+    },
+    // Outlook hands over the small file only.
+    getOfficeFileAttachments: async () => [{ name: "Small.pdf", contentType: "application/pdf", bytes: bytes(5) }],
+    uploadLargeAttachmentToSharePoint: async () => true,
+  });
+  await t.run({ id: "p1", proposalFolderUrl: "https://x/y" }, { itemId: "i9", attachments: [att("RFQ Document.pdf"), att("Small.pdf")] });
+  assert.deepEqual(gets, ["https://graph.microsoft.com/v1.0/me/messages/rest-i9/attachments/A1/$value"], "only the missing, wanted file is downloaded");
+  assert.equal(puts.length, 2);
+  assert.ok(puts.some(u => u.includes("RFQ%20Document.pdf")));
+  assert.match(t.says[t.says.length - 1], /^ok: ✓ 2 attachments filed/);
 });
 
 test("the save hook files only on a hand save to a pipeline project with a folder", () => {
