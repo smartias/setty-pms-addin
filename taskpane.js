@@ -14996,6 +14996,9 @@ function updateIntegrationButtons() {
   off(document.getElementById("logNoteBtn"), noNote);
   off(document.getElementById("sendToTeamsBtn"), noTeams);
 }
+function spFolderHintWanted(project) {
+  return !!project && isProjectAwarded(project) && !project.projectFolderUrl;
+}
 function updateProjectQuickLinks() {
   const spBtn = document.getElementById("openSpFolderBtn");
   const wrap = document.getElementById("projectQuickLinks");
@@ -15009,9 +15012,10 @@ function updateProjectQuickLinks() {
   if (wrap) wrap.style.display = selectedProject ? "grid" : "none";
   // Pre-emptive hint when the selected project has no SharePoint folder yet.
   // Catches the user before they click "Save to SharePoint" and hit the
-  // existing block-on-click error.
+  // existing block-on-click error. AWARDED projects only: a pipeline project
+  // gets its project folder at award, so on a pursuit the hint is noise.
   if (spHint) {
-    spHint.style.display = (selectedProject && !selectedProject.projectFolderUrl) ? "block" : "none";
+    spHint.style.display = spFolderHintWanted(selectedProject) ? "block" : "none";
   }
   updateIntegrationButtons();
   applyPipelineUiRules();

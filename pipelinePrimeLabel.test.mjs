@@ -16,8 +16,8 @@ const grab = name => {
 const ctx = {};
 vm.runInNewContext(
   "function isProjectAwarded(p){ return !/^Proposal/.test(p.status || ''); }\n" +
-  ["isSettyFirm", "pipelinePrimeOf", "projectSmallLabel", "selectedProjectBadgeLabel"].map(grab).join("\n") +
-  "\nthis.small = projectSmallLabel; this.badge = selectedProjectBadgeLabel; this.prime = pipelinePrimeOf;", ctx);
+  ["isSettyFirm", "pipelinePrimeOf", "projectSmallLabel", "selectedProjectBadgeLabel", "spFolderHintWanted"].map(grab).join("\n") +
+  "\nthis.small = projectSmallLabel; this.badge = selectedProjectBadgeLabel; this.prime = pipelinePrimeOf; this.hint = spFolderHintWanted;", ctx);
 
 const awarded = { status: "In Progress", projectNumber: "SAPX256010.00", name: "Lab Fit-out", prime: "Arch Partners" };
 const pursuit = { status: "Proposal Due", projectNumber: "", name: "Greenhouse (BuildCo)", prime: "BuildCo" };
@@ -46,4 +46,13 @@ test("the picker, the suggestions and the badge all use it, and the picker searc
   assert.ok(src.includes('<div class="sc-num">${escHtml(projectSmallLabel(r.project))}${teamTag}</div>'));
   assert.equal(src.split("selectedProjectBadgeLabel(selectedProject)").length - 1, 2);
   assert.ok(src.includes("pipelinePrimeOf(p).toLowerCase().includes(q)"));
+});
+
+test("the 'SharePoint folder not set up' hint is for awarded projects only", () => {
+  assert.equal(ctx.hint({ status: "In Progress", projectFolderUrl: "" }), true);
+  assert.equal(ctx.hint({ status: "In Progress", projectFolderUrl: "https://example.org/f" }), false);
+  assert.equal(ctx.hint({ status: "Proposal Due", projectFolderUrl: "" }), false, "a pursuit gets its folder at award");
+  assert.equal(ctx.hint({ status: "Proposal Submitted" }), false);
+  assert.equal(ctx.hint(null), false);
+  assert.ok(src.includes('spHint.style.display = spFolderHintWanted(selectedProject) ? "block" : "none";'));
 });
