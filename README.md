@@ -77,7 +77,10 @@ Claude to read the files filed with the open email and say what each one is,
 what it asks of Setty and what needs action, then save that read as one file
 beside them, "Claude read - <date>.md", through the connector's
 `upload_document` (never over a file). Nothing else is written, and nothing in
-the PMS (`askClaudeAttachments.test.mjs`).
+the PMS (`askClaudeAttachments.test.mjs`). The card then shows
+"Claude's read is saved <date>: open it" once such a file is in the email's
+folder: it looks when drawn and when the pane gets focus back
+(`claudeReadOnCard.test.mjs`).
 
 Open any email in Outlook. Click **Setty PMS** in the ribbon.
 
