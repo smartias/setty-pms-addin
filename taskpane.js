@@ -3881,6 +3881,56 @@ async function loadProposalFolder(project, token, force) {
   return out;
 }
 // One file, never over an existing one. Returns "" when filed, else why not.
+// The description written on an attachment the pane files in SharePoint (the
+// file's built-in Description field): which email it came with and which
+// project, so the file explains itself when found on its own. Plain text, one
+// line, at most 400 characters. Pure (attachmentDescription.test.mjs).
+// email: { subject, fromName, fromAddr, date }; any may be empty.
+function attachmentDescription(project, email, filedBy) {
+  const clean = v => String(v == null ? "" : v).replace(/\s+/g, " ").trim();
+  const e = email || {};
+  const day = v => { const d = v ? new Date(v) : null; return d && !isNaN(d) ? d.toISOString().slice(0, 10) : ""; };
+  const subj = clean(e.subject).slice(0, 150);
+  const from = clean(e.fromName) && clean(e.fromAddr) && clean(e.fromName).toLowerCase() !== clean(e.fromAddr).toLowerCase()
+    ? clean(e.fromName) + " <" + clean(e.fromAddr) + ">"
+    : clean(e.fromName) || clean(e.fromAddr);
+  const sent = day(e.date);
+  const proj = [clean(project && project.projectNumber), clean(project && project.name).slice(0, 80)].filter(Boolean).join(" ");
+  const parts = [
+    "Attachment to the email " + (subj ? "\"" + subj + "\"" : "(no subject)") + (from ? " from " + from : "") + (sent ? ", " + sent : "") + ".",
+    proj ? "Project: " + proj + "." : "",
+    "Filed from Outlook" + (clean(filedBy) ? " by " + clean(filedBy) : "") + ".",
+  ].filter(Boolean);
+  return parts.join(" ").slice(0, 400);
+}
+// Writes that description on files the pane has just uploaded. It never fails
+// a save: the file is already in SharePoint. Returns the names it could not
+// stamp, each with the reason, so the caller can say so.
+async function stampAttachmentDescriptions(driveId, token, folderPath, names, text) {
+  const failed = [];
+  for (const name of names || []) {
+    try {
+      const res = await fetchWithRetry("https://graph.microsoft.com/v1.0/drives/" + driveId + "/root:/" + encodeDrivePath(folderPath + "/" + name), {
+        method: "PATCH",
+        headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
+        body: JSON.stringify({ description: text }),
+      }, { label: "graph file description" });
+      if (!res.ok) failed.push(name + " (" + (res.status === 403 ? "no permission to edit file details" : "HTTP " + res.status) + ")");
+    } catch (e) { failed.push(name + " (" + ((e && e.message) || "network error") + ")"); }
+  }
+  if (failed.length) console.warn("[file description] not written:", failed.join("; "));
+  return failed;
+}
+// After an email save on an awarded project: stamp the attachments it filed.
+// Not awaited by the save (the card should not wait on it); the outcome goes
+// to pms_addin_telemetry, where a refusal shows up for everyone at once.
+async function stampSavedEmailAttachments(driveId, token, folderPath, names, text, projectId) {
+  if (!names.length) return;
+  const tel = telemetryBegin("attachment-descriptions", { project_id: projectId });
+  const failed = await stampAttachmentDescriptions(driveId, token, folderPath, names, text);
+  tel.detail.stamped = names.length - failed.length; tel.detail.failed = failed.length;
+  telemetryEnd(tel, failed.length ? "partial" : "ok", failed.length ? new Error(failed.join("; ").slice(0, 300)) : undefined);
+}
 async function uploadToProposalFolder(folder, token, name, contentType, bytes) {
   const safe = spSafeFileName(name);
   if (bytes.length > SP_SIMPLE_UPLOAD_MAX) {
@@ -3917,7 +3967,7 @@ async function fileRequestAttachments(project, item) {
     if (!plan.toUpload.length) { say("ok", "✓ The attachments are already in the Proposals folder."); telemetryEnd(tel, "ok"); return; }
     const want = new Set(plan.toUpload.map(n => spSafeFileName(n).toLowerCase()));
     const files = (await getOfficeFileAttachments(item)).filter(f => want.has(spSafeFileName(f.name).toLowerCase()));
-    const done = [], failed = [];
+    const done = [], failed = [], uploaded = [];
     const got = new Set();
     for (const f of files) {
       const k = spSafeFileName(f.name).toLowerCase();
@@ -3928,14 +3978,23 @@ async function fileRequestAttachments(project, item) {
       catch (e) { why = (e && e.message) || "the upload failed"; }
       if (why === "" || why === "already") { done.push(f.name); folder.names.push(spSafeFileName(f.name)); }
       else failed.push(f.name + " (" + why + ")");
+      if (why === "") uploaded.push(spSafeFileName(f.name));
     }
+    // Say on each new file which email it came with. A file that was already
+    // in the folder is left as it is.
+    const unstamped = await stampAttachmentDescriptions(folder.driveId, token, folder.path, uploaded, attachmentDescription(project, {
+      subject: typeof item.subject === "string" ? item.subject : "",
+      fromName: item.from && item.from.displayName, fromAddr: item.from && item.from.emailAddress,
+      date: item.dateTimeCreated,
+    }, msalAccount && (msalAccount.name || msalAccount.username)));
+    const stampNote = unstamped.length ? " The file description could not be added to " + unstamped.join("; ") + "." : "";
     plan.toUpload.forEach(n => { if (!got.has(spSafeFileName(n).toLowerCase())) failed.push(n + " (Outlook did not hand over the file)"); });
     tel.detail.filed = done.length; tel.detail.failed = failed.length;
     if (failed.length) {
-      say("warn", "⚠ " + (done.length ? done.length + " filed. " : "") + "Not filed: " + failed.join("; ") + ". Save " + (failed.length > 1 ? "them" : "it") + " into the Proposals folder by hand.");
+      say("warn", "⚠ " + (done.length ? done.length + " filed. " : "") + "Not filed: " + failed.join("; ") + ". Save " + (failed.length > 1 ? "them" : "it") + " into the Proposals folder by hand." + stampNote);
       telemetryEnd(tel, "partial", new Error(failed.join("; ")));
     } else {
-      say("ok", "✓ " + done.length + " attachment" + (done.length > 1 ? "s" : "") + " filed to the Proposals folder. Claude can read " + (done.length > 1 ? "them" : "it") + " now.");
+      say("ok", "✓ " + done.length + " attachment" + (done.length > 1 ? "s" : "") + " filed to the Proposals folder. Claude can read " + (done.length > 1 ? "them" : "it") + " now." + stampNote);
       telemetryEnd(tel, "ok");
     }
   } catch (e) {
@@ -10101,11 +10160,23 @@ if (existingRecord) {
       // "did not complete" save once its heartbeat lapses.
       return { skip: true };
     }
-    await writeSpMetadataSidecar(driveId, token, targetPath, buildAddinMetadata(selectedProject, "correspondence"));
+    // The folder's JSON also says which email this is, for anything that reads
+    // the folder later without the PMS record.
+    await writeSpMetadataSidecar(driveId, token, targetPath, Object.assign(buildAddinMetadata(selectedProject, "correspondence"), {
+      email: { subject: snapSubject || "", from: snapFromName || "", fromAddress: snapFromAddr || "", date: snapDate ? new Date(snapDate).toISOString() : "" },
+    }));
     // Pass snapItem so the attachment loop reads from the captured item, not
     // the live module global — protects against item-switch corruption where
     // bytes from a different email could otherwise be filed under this folder.
     const attCount    = await uploadEmailAndAttachments(driveId, token, targetPath, snapItem);
+    // Say on each filed attachment which email it came with (the file's
+    // Description field in SharePoint). Names are copied now: the stats object
+    // is reused by the next save.
+    void stampSavedEmailAttachments(driveId, token, targetPath,
+      (lastAttachmentUploadStats?.uploadedFiles || []).map(f => f.name).filter(Boolean),
+      attachmentDescription(selectedProject, { subject: snapSubject, fromName: snapFromName, fromAddr: snapFromAddr, date: snapDate },
+        msalAccount?.name || msalAccount?.username),
+      selectedProject?.id);
     const spFolderUrl = spLibUrl + "/" + targetPath.split("/").map(encodeURIComponent).join("/");
     const msgId = currentMsgId;
     // Capture attachment names from the upload stats so PMS displays them on

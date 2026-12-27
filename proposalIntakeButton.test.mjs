@@ -121,7 +121,7 @@ test("the folder's path comes from what Graph returned, not from the link", () =
 
 // The filing run against a fake SharePoint: the real functions, stubbed network.
 function filing(env) {
-  const body = ["spSafeFileName", "proposalAttachmentPlan", "driveItemRootPath", "proposalFolderNameFromUrl", "openEmailAttachmentNames", "loadProposalFolder", "uploadToProposalFolder", "fileRequestAttachments"].map(fn).join("\n");
+  const body = ["spSafeFileName", "proposalAttachmentPlan", "driveItemRootPath", "proposalFolderNameFromUrl", "openEmailAttachmentNames", "loadProposalFolder", "attachmentDescription", "stampAttachmentDescriptions", "uploadToProposalFolder", "fileRequestAttachments"].map(fn).join("\n");
   const says = [];
   const run = new Function("env", "says", `
     const Office = { MailboxEnums: { AttachmentType: { File: "file" } } };
@@ -129,6 +129,7 @@ function filing(env) {
     const SP_SIMPLE_UPLOAD_MAX = 4 * 1024 * 1024, PROPOSAL_FOLDER_MS = 600000, SP_PROPOSALS_DRIVE_ID = "PD";
     const _proposalFolders = new Map();
     let _proposalFiling = false, _proposalFileMsg = null, emailItem = null;
+    const msalAccount = { name: "Pat Reviewer" };
     const refreshProposalIntakeRow = () => { if (_proposalFileMsg) says.push(_proposalFileMsg.kind + ": " + _proposalFileMsg.text); };
     const telemetryBegin = () => ({ detail: {} }), telemetryEnd = () => {};
     const humanizeError = e => e.message, getToken = async () => "tok";
@@ -142,12 +143,12 @@ const att = name => ({ name, attachmentType: "file", isInline: false });
 const bytes = n => new Uint8Array(n);
 
 test("filing: uploads only what is missing, never over a file, and names a refusal", async () => {
-  const puts = [];
+  const puts = [], stamps = [];
   const env = {
     graphFetch: async (m, path) => path.includes("$select=id,name")
       ? { id: "F1", name: "2026 — Greenhouse", folder: {}, webUrl: "https://sp/f", parentReference: { driveId: "D1", path: "/drives/D1/root:" } }
       : { value: [{ name: "Scope.pdf" }] },
-    fetchWithRetry: async (url, init) => { puts.push({ url, method: init.method }); return url.includes("Locked") ? { ok: false, status: 403 } : { ok: true, status: 201 }; },
+    fetchWithRetry: async (url, init) => { (init.method === "PATCH" ? stamps : puts).push({ url, method: init.method, body: init.body }); return url.includes("Locked") ? { ok: false, status: 403 } : { ok: true, status: 201 }; },
     getOfficeFileAttachments: async () => [
       { name: "RFQ.pdf", contentType: "application/pdf", bytes: bytes(10) },
       { name: "Scope.pdf", contentType: "application/pdf", bytes: bytes(10) },
@@ -157,7 +158,13 @@ test("filing: uploads only what is missing, never over a file, and names a refus
   };
   const { run, says } = filing(env);
   const project = { id: "p1", proposalFolderUrl: "https://setty.sharepoint.com/sites/x/Proposals/2026" };
-  await run(project, { itemId: "i1", attachments: [att("RFQ.pdf"), att("Scope.pdf"), att("Locked.pdf"), att("image001.png")] });
+  await run(project, { itemId: "i1", subject: "RFQ for MEP design", from: { displayName: "Dana Owner", emailAddress: "dana@example.org" }, dateTimeCreated: "2026-12-18T15:00:00Z",
+    attachments: [att("RFQ.pdf"), att("Scope.pdf"), att("Locked.pdf"), att("image001.png")] });
+  // Only the file this run uploaded gets a description: not the one already
+  // there, not the one SharePoint refused.
+  assert.equal(stamps.length, 1);
+  assert.ok(stamps[0].url.endsWith("/drives/D1/root:/2026%20%E2%80%94%20Greenhouse/RFQ.pdf"));
+  assert.match(JSON.parse(stamps[0].body).description, /^Attachment to the email "RFQ for MEP design" from Dana Owner <dana@example\.org>, 2026-12-18\. .*Filed from Outlook by Pat Reviewer\.$/);
   assert.equal(puts.length, 2, "Scope.pdf is already there and the signature picture is skipped");
   assert.ok(puts.every(p => p.method === "PUT" && p.url.includes("conflictBehavior=fail")), "never replaces");
   assert.ok(puts[0].url.includes("/drives/D1/root:/2026%20%E2%80%94%20Greenhouse/RFQ.pdf:/content"));
