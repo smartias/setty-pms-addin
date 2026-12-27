@@ -15093,6 +15093,83 @@ async function loadClaudeReads(project, spFolderUrl, force) {
     return hit ? hit.files : [];
   }
 }
+// The file a saved read becomes: "Claude read - <the day it was saved>.md" in
+// the person's own date, and " (2)", " (3)" when that name is taken. Never
+// the name of a file already in the folder. Pure (claudeReadOnCard.test.mjs).
+function claudeReadFileName(createdAt, takenNames) {
+  const d = createdAt ? new Date(createdAt) : new Date();
+  const ok = d && !isNaN(d) ? d : new Date();
+  const day = ok.getFullYear() + "-" + String(ok.getMonth() + 1).padStart(2, "0") + "-" + String(ok.getDate()).padStart(2, "0");
+  const taken = new Set((takenNames || []).map(n => String(n || "").toLowerCase()));
+  const base = "Claude read - " + day;
+  for (let n = 1; n < 50; n++) {
+    const name = base + (n > 1 ? " (" + n + ")" : "") + ".md";
+    if (!taken.has(name.toLowerCase())) return name;
+  }
+  return base + " (" + Date.now() + ").md";
+}
+// Reads Claude saved for this email (the connector's save_email_read, table
+// pms_email_reads) that are not in SharePoint yet: write each one into the
+// email's folder with the person's own access and mark the row filed. The
+// connector cannot do this itself (its SharePoint consent is read-only).
+// Never replaces a file: the name is checked against the folder first and the
+// upload itself is conflictBehavior=fail. Returns { filed, waiting }: waiting
+// counts reads that are saved in the PMS but could not be filed just now.
+const _claudeReadFiling = new Map(); // spFolderUrl -> the filing in flight
+function fileSavedClaudeReads(card) {
+  const running = _claudeReadFiling.get(card.spFolderUrl);
+  if (running) return running;
+  const run = (async () => {
+    let rows = [];
+    try {
+      const res = await fetchWithRetry(SUPABASE_URL + "/rest/v1/pms_email_reads?sp_folder_url=eq." + encodeURIComponent(card.spFolderUrl) +
+        "&filed_at=is.null&select=id,body,created_at&order=created_at.asc&limit=10", { headers: SB_HEADERS }, { label: "claude reads" });
+      if (!res.ok) return { filed: 0, waiting: 0 }; // the table is not there yet, or no access: nothing to file
+      rows = await res.json();
+    } catch (e) { console.warn("[claude read] could not ask the PMS for saved reads:", e && e.message); return { filed: 0, waiting: 0 }; }
+    if (!rows || !rows.length) return { filed: 0, waiting: 0 };
+    let filed = 0;
+    try {
+      const { driveId, libraryUrl } = await resolveSpIdsFor(card.project);
+      const path = spDrivePath(card.spFolderUrl, libraryUrl);
+      if (!path) throw new Error("could not read the folder's path from its link");
+      const listing = await graphFetch("GET", "/drives/" + driveId + "/root:/" + encodeDrivePath(path) + ":/children?$select=name&$top=200");
+      if (!listing) throw new Error("the email's folder was not found in SharePoint");
+      const taken = (listing.value || []).map(c => c.name);
+      const token = await getToken();
+      let who = "";
+      try { who = (_settyAuth.email && _settyAuth.email()) || ""; } catch (e) { /* filed_by stays blank */ }
+      for (const row of rows) {
+        const name = claudeReadFileName(row.created_at, taken);
+        const put = await fetchWithRetry("https://graph.microsoft.com/v1.0/drives/" + driveId + "/root:/" + encodeDrivePath(path + "/" + name) +
+          ":/content?@microsoft.graph.conflictBehavior=fail", {
+          method: "PUT", headers: { "Authorization": "Bearer " + token, "Content-Type": "text/markdown" },
+          body: String(row.body || "") + "\n",
+        }, { label: "graph upload " + name });
+        if (!put.ok) throw new Error("SharePoint answered " + put.status + " for " + name);
+        let item = null;
+        try { item = await put.json(); } catch (e) { /* the file is there; the link is optional */ }
+        taken.push(name);
+        filed++;
+        const mark = await fetchWithRetry(SUPABASE_URL + "/rest/v1/pms_email_reads?id=eq." + encodeURIComponent(row.id) + "&filed_at=is.null", {
+          method: "PATCH", headers: SB_HEADERS,
+          body: JSON.stringify({ filed_at: new Date().toISOString(), filed_by: who, file_name: name, file_url: (item && item.webUrl) || "" }),
+        }, { label: "claude read filed" });
+        // The file is in SharePoint but the PMS does not know: stop, so the
+        // next look does not file the same read a second time unnoticed.
+        if (!mark.ok) throw new Error("the read was filed as " + name + ", but the PMS did not record that (" + mark.status + ")");
+      }
+    } catch (e) {
+      console.warn("[claude read] could not file a saved read:", e && e.message);
+      try { window.settyReportError?.(e, "file Claude's saved read to SharePoint"); } catch (e2) { /* reporting is best effort */ }
+      return { filed, waiting: rows.length - filed, error: (e && e.message) || "unknown" };
+    }
+    return { filed, waiting: 0 };
+  })();
+  _claudeReadFiling.set(card.spFolderUrl, run);
+  run.then(() => _claudeReadFiling.delete(card.spFolderUrl), () => _claudeReadFiling.delete(card.spFolderUrl));
+  return run;
+}
 // Draws (or hides) the card's "Claude's read is saved" link. key guards
 // against the person having moved to another email while SharePoint answered.
 let _claudeReadCard = null; // { key, project, spFolderUrl } of the card on screen
@@ -15102,16 +15179,30 @@ async function refreshClaudeReadLink(force) {
   const card = _claudeReadCard;
   if (!el) return;
   if (!card) { el.style.display = "none"; el.onclick = null; return; }
-  const files = await loadClaudeReads(card.project, card.spFolderUrl, force);
+  // First file any read the connector saved for this email, then look.
+  const now = Date.now();
+  let filing = { filed: 0, waiting: 0 };
+  if (force || !card.askedAt || now - card.askedAt > CLAUDE_READ_MS) {
+    card.askedAt = now;
+    filing = await fileSavedClaudeReads(card);
+    card.waiting = filing.waiting;
+  }
+  const files = await loadClaudeReads(card.project, card.spFolderUrl, force || filing.filed > 0);
   if (_claudeReadCard !== card) return;
   const label = claudeReadLabel(files);
-  if (!label) { el.style.display = "none"; el.onclick = null; }
+  if (card.waiting) {
+    // Saved in the PMS, not in SharePoint: say so, and a press tries again.
+    el.textContent = "📝 Claude's read is saved in the PMS, but could not be filed to SharePoint. Try again →";
+    el.style.display = "flex";
+    el.onclick = (e) => { e.preventDefault(); void refreshClaudeReadLink(true); };
+  }
+  else if (!label) { el.style.display = "none"; el.onclick = null; }
   else {
     el.textContent = label;
     el.style.display = "flex";
     el.onclick = (e) => { e.preventDefault(); if (files[0].webUrl) openExternalUrl(files[0].webUrl); else openExternalUrl(card.spFolderUrl); };
   }
-  if (readEl) readEl.textContent = label ? "📎 Have Claude read the attachments again →" : "📎 Have Claude read the attachments →";
+  if (readEl) readEl.textContent = (label || card.waiting) ? "📎 Have Claude read the attachments again →" : "📎 Have Claude read the attachments →";
 }
 // The sentence that tells Claude which email is open (read mode only).
 function openEmailLead() {
@@ -15139,19 +15230,17 @@ function attachmentsReadUrl(project) {
   const label = (project.projectNumber ? project.projectNumber + " " : "") + (project.name || "this project");
   let names = [];
   try { names = proposalAttachmentPlan(openEmailAttachmentNames(emailItem), [], SIGNATURE_IMAGE_NAME_RE).toUpload; } catch (e) { /* the prompt works without the names */ }
-  const now = new Date(); // the person's own date, not UTC
-  const today = now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0") + "-" + String(now.getDate()).padStart(2, "0");
-  return "https://claude.ai/new?q=" + encodeURIComponent(attachmentReadPromptLines(label, openEmailLead(), names, today).join("\n"));
+  return "https://claude.ai/new?q=" + encodeURIComponent(attachmentReadPromptLines(label, openEmailLead(), names).join("\n"));
 }
 // "Have Claude read the attachments" (the saved-email card, awarded projects): Claude
 // opens the attachments filed with the email and says what each one is and
-// what it asks of us, then saves that read as ONE Markdown file beside the
-// attachments ("Claude read - <date>.md", through the connector's
-// upload_document, never over a file). Nothing else is written. Pure
+// what it asks of us, then saves that read with the connector's
+// save_email_read (one row in pms_email_reads). The connector cannot write to
+// SharePoint in production, so THIS pane files the read beside the
+// attachments as "Claude read - <date>.md" (fileSavedClaudeReads). Pure
 // (askClaudeAttachments.test.mjs).
 // names: the open email's file attachments, signature pictures already out.
-function attachmentReadPromptLines(label, emailLead, names, today) {
-  const readName = "Claude read - " + (/^\d{4}-\d{2}-\d{2}$/.test(String(today || "")) ? today : new Date().toISOString().slice(0, 10)) + ".md";
+function attachmentReadPromptLines(label, emailLead, names) {
   const list = (names || []).map(n => String(n || "").trim()).filter(Boolean).slice(0, 15);
   return [
     "Read the attachments on an email for " + label + " and tell me what they are and what needs doing.",
@@ -15169,14 +15258,28 @@ function attachmentReadPromptLines(label, emailLead, names, today) {
     "fits what the project record already has (an open RFI or submittal, a meeting decision, the " +
     "current drawing set). Flag anything touching scope, fee, schedule or construction cost for " +
     "my judgment. Quote the page or sheet for each point, and say \"not stated\" where a document " +
-    "is silent. If the email's folder already holds a \"Claude read\" file, read it first and say what is new.",
+    "is silent. If read_email lists earlier reads of this email (claudeReads), or its folder holds a " +
+    "\"Claude read\" file, read them first and say what is new.",
     "",
-    "Last, save your read as a file beside the attachments so it is there next time: upload_document " +
-    "with the itemId of one of the attachments you read, name \"" + readName + "\", and the read as " +
-    "Markdown, starting with the email's subject, sender and date and the names of the files you read. " +
-    "Never overwrite: if that name is taken, add \" (2)\" before the extension. If the upload is refused, " +
-    "say so and give me the read here. Save that one file and nothing else: do not log or change " +
-    "anything in the PMS, and do not touch any other file.",
+    "Two kinds of attachment belong in a PMS log, and logging is my decision. If an attachment is " +
+    "REVIEW COMMENTS on Setty's drawings or specifications (an agency, owner, architect or peer " +
+    "comment log, a DrChecks export, a marked-up set), say so, with who the comments are from, " +
+    "which set they are on and how many there are, and ask me whether to log them in the project's " +
+    "QA log. If an attachment is a CONSTRUCTION COST ESTIMATE, say so, with who prepared it, its " +
+    "date, the phase it prices and its total, and ask me whether to review and log it. Ask each " +
+    "as a plain yes or no question at the end of your answer and log nothing until I say yes. On " +
+    "yes: comments go in with record_qa_findings (kind \"comment-log\", one row per comment, the " +
+    "reviewer's words unchanged); a cost estimate starts with get_cost_estimate_packet and follows " +
+    "the cost estimate review from there. Whatever I answer, name those attachments in the saved " +
+    "read below as \"comments, not logged yet\" or \"cost estimate, not logged yet\" (or as logged), " +
+    "so the next person knows.",
+    "",
+    "Last, save your read so it is there next time: save_email_read with the email's recordId and " +
+    "the read as Markdown, starting with the email's subject, sender and date and the names of the " +
+    "files you read. The Outlook pane then files it beside the attachments as a \"Claude read\" file " +
+    "the next time I open that email there. If the save is refused, say so and give me the read here. " +
+    "Apart from that read, and a log I said yes to above, change nothing: do not call " +
+    "upload_document, do not log or change anything else in the PMS, and do not touch any file.",
   ].filter((l, i, arr) => l !== "" || arr[i - 1] !== "");
 }
 function buildAskClaudeMenuEntries() {

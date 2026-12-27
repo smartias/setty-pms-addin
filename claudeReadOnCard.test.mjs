@@ -45,3 +45,26 @@ test("the card looks once drawn and when the pane gets focus back, and only read
   assert.ok(!/"(PUT|POST|PATCH|DELETE)"/.test(load));
   assert.ok(fn("refreshClaudeReadLink").includes("if (_claudeReadCard !== card) return;"), "a late answer for another email is dropped");
 });
+
+// ── Filing a read the connector saved in the PMS ────────────────────────────
+const { claudeReadFileName } = new Function(fn("claudeReadFileName") + "return { claudeReadFileName };")();
+
+test("a saved read becomes a dated file and never takes a name that is in the folder", () => {
+  const at = new Date(2026, 11, 27, 9, 30); // the person's own date
+  assert.equal(claudeReadFileName(at.toISOString(), []), "Claude read - 2026-12-27.md");
+  assert.equal(claudeReadFileName(at.toISOString(), ["claude READ - 2026-12-27.md"]), "Claude read - 2026-12-27 (2).md");
+  assert.equal(claudeReadFileName(at.toISOString(), ["Claude read - 2026-12-27.md", "Claude read - 2026-12-27 (2).md"]), "Claude read - 2026-12-27 (3).md");
+  assert.match(claudeReadFileName("not a date", []), /^Claude read - \d{4}-\d{2}-\d{2}\.md$/);
+  assert.ok(claudeReadFiles([{ name: claudeReadFileName(at.toISOString(), ["Claude read - 2026-12-27.md"]) }]).length === 1, "the card recognises the name it writes");
+});
+
+test("the pane files a saved read with the person's access and never replaces a file", () => {
+  const body = fn("fileSavedClaudeReads") + src.slice(src.indexOf("\nfunction fileSavedClaudeReads("), src.indexOf("\n// Draws (or hides) the card's"));
+  assert.match(body, /pms_email_reads\?sp_folder_url=eq\./);
+  assert.match(body, /filed_at=is\.null/, "only reads not filed yet");
+  assert.match(body, /conflictBehavior=fail/, "never over a file");
+  assert.doesNotMatch(body, /conflictBehavior=replace/);
+  assert.match(body, /method: "PATCH"[\s\S]*filed_at:/, "marks the row filed");
+  assert.match(body, /_claudeReadFiling\.get\(card\.spFolderUrl\)/, "one filing at a time per folder");
+  assert.match(src, /Claude's read is saved in the PMS, but could not be filed to SharePoint/);
+});
