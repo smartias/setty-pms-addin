@@ -3728,6 +3728,23 @@ async function getSharedConversationTag(conversationId) {
 // PIPELINE project shows who the pursuit is with ("with BuildCo"): the same
 // job can be pursued with several primes, each its own record, and a pursuit
 // often has no number yet. Falls back to the client, then the number.
+// A company name with punctuation, spacing and legal suffixes (LLP, PC, …)
+// removed, and "&" / "+" read as "and", so "Perkins&Will" and "Perkins and
+// Will" are one firm. Mirrors companySquash() in SettyPMS.html.
+function companySquashName(s) {
+  return String(s || "").toLowerCase().replace(/\s*[&+]\s*/g, " and ")
+    .replace(/\b(llp|llc|inc|pc|pllc|dpc|corp|co|ltd|pa)\b\.?/g, "")
+    .replace(/[^a-z0-9]/g, "");
+}
+// The ilike pattern that narrows the directory read before the name match.
+// It asks for the name's first real word only, because the whole name would
+// miss the same firm spelled another way ("&" for "and", a dropped comma).
+// The match afterwards decides; this only keeps the read small.
+function companyLookupPattern(name) {
+  const esc = t => String(t).replace(/\\/g, "\\\\").replace(/[%_*]/g, m => "\\" + m);
+  const words = (String(name || "").match(/[A-Za-z0-9]{3,}/g) || []).filter(w => !/^(and|the|llp|llc|inc|pllc|dpc|corp|ltd)$/i.test(w));
+  return "*" + esc(words[0] || String(name || "").trim()) + "*";
+}
 function pipelinePrimeOf(project) {
   if (!project || isProjectAwarded(project)) return "";
   const pick = [project.prime, project.clientName].map(v => String(v || "").trim()).find(v => v && !isSettyFirm(v));
@@ -15524,8 +15541,7 @@ async function doSaveContact() {
       // containing % _ * match literally, and wrap in wildcards so DB names
       // with stray whitespace padding still come back. The .find() below
       // remains the authority (same trim/lowercase equality as before).
-      const likeSafe = targetCompany.replace(/\\/g, "\\\\").replace(/[%_*]/g, m => "\\" + m);
-      const queryUrl = SUPABASE_URL + "/rest/v1/pms_clients?select=id,client,version&client->>name=ilike." + encodeURIComponent("*" + likeSafe + "*");
+      const queryUrl = SUPABASE_URL + "/rest/v1/pms_clients?select=id,client,version&client->>name=ilike." + encodeURIComponent(companyLookupPattern(targetCompany));
       const all = await fetch(queryUrl, { headers: SB_HEADERS });
       if (!all.ok) throw new Error("pms_clients GET HTTP " + all.status);
       const rows = await all.json();
@@ -15537,9 +15553,7 @@ async function doSaveContact() {
       // created the second OGS row in the Global Directory (June 2026).
       // Mirrors companySquash()/findDuplicateCompanies() in SettyPMS.html.
       if (!existing) {
-        const squashName = s => (s || "").toLowerCase()
-          .replace(/\b(llp|llc|inc|pc|pllc|dpc|corp|co|ltd|pa)\b\.?/g, "")
-          .replace(/[^a-z0-9]/g, "");
+        const squashName = companySquashName;
         const targetSquash = squashName(targetCompany);
         existing = (rows || []).find(r => targetSquash && squashName(r.client?.name) === targetSquash)
           || (rows || []).find(r => {
