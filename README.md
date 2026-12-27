@@ -49,6 +49,15 @@ These can be simple SETTY logo PNGs. The add-in will work without them but Outlo
 
 ## How It Works
 
+**Proposals (pipeline projects):** once the request email is saved to a project that
+is not awarded yet, the pane shows "Have Claude set up the proposal". It opens
+Claude with a prompt that reads the email and the project's Proposals folder
+through the Setty PMS connector and stages the facts with `save_proposal_intake`;
+the person ticks and applies them in the PMS (Proposal section, "Set up from the
+request"). The pane writes nothing for this, and it files no attachments on a
+pipeline project: the row says so when the email had any
+(`proposalIntakeButton.test.mjs`).
+
 Open any email in Outlook. Click **Setty PMS** in the ribbon.
 
 The task pane opens on the right with:

@@ -438,6 +438,8 @@ function setupEventListeners() {
   document.getElementById("openExplorerBtn").onclick = openSelectedProjectExplorer;
   document.getElementById("askClaudeBtn").onclick = askClaudeAboutSelectedProject;
   document.getElementById("openDashboardBtn").onclick = openPmsDashboard;
+  { const b = document.getElementById("proposalIntakeBtn"); if (b) b.onclick = openProposalIntakeChat;
+    const l = document.getElementById("proposalIntakeOpenPms"); if (l) l.onclick = (e) => { e.preventDefault(); if (selectedProject) openExternalUrl(PMS_PROJECT_BASE_URL + encodeURIComponent(selectedProject.id)); }; }
   // Quick text + templates — clipboard-based, no Outlook compose API needed.
   // Event delegation on the parent: click any .btn-quick → copy its template.
   document.querySelectorAll(".btn-quick").forEach(btn => {
@@ -1706,6 +1708,7 @@ function refreshEmailSavedIndicator(animate = false) {
   const saveCapRow = document.querySelector(".save-row-caption");
   const confirmation = document.getElementById("saveConfirmation");
   if (!btnSharePoint || !btnRecordOnly) return;
+  refreshProposalIntakeRow();
 
   // Default — buttons visible, confirmation hidden. Reset button text/state.
   if (saveRow) saveRow.style.display = "";
@@ -3712,6 +3715,96 @@ function isProjectAwarded(project) {
   return true;
 }
 
+// ── Proposal step 1: have Claude read the saved request ─────────────────────
+// Every proposal starts by filing the request email to the pipeline project.
+// This row then opens the person's own Claude with a prompt that reads the
+// email, its thread and the Proposals folder through the Setty PMS connector
+// and stages the facts with save_proposal_intake. The field rules live in that
+// tool's description (setty-pms proposalIntake.js), so this prompt stays short
+// and cannot drift from them. The pane writes nothing: the facts are ticked and
+// applied in the PMS (Proposal section, "Set up from the request").
+// Pure (proposalIntakeButton.test.mjs slices both functions out).
+// saved: the filed-email row for the open email on this project, or null.
+function proposalIntakeState(project, pipeline, saved, attCount) {
+  if (!project || !pipeline) return { show: false };
+  const applied = project.rfpIntake && project.rfpIntake.appliedAt ? String(project.rfpIntake.appliedAt).slice(0, 10) : "";
+  if (!saved) {
+    return {
+      show: true, canRun: false, label: "📥 Have Claude set up the proposal",
+      text: "New request? Press Save to Project first. Then Claude can read it and fill in the PMS record for you.",
+      note: "",
+    };
+  }
+  // The filed row's names leave out signature pictures, so they win over the
+  // live count; the live count is the fallback for a row with no names.
+  const names = Array.isArray(saved.attachmentNames) ? saved.attachmentNames.length : 0;
+  const n = names || (saved.hasAttachments ? Math.max(1, Number(attCount) || 0) : 0);
+  const notFiled = n > 0 && !saved.spFolderUrl;
+  return {
+    show: true, canRun: true,
+    label: applied ? "📥 Have Claude read the request again" : "📥 Have Claude set up the proposal",
+    text: applied
+      ? "This project's record was set up from the request on " + applied + ". A new read replaces the staged one; nothing changes until you tick and Apply in the PMS."
+      : "This email is saved. Next: Claude reads it and stages the facts (client, dates, contacts, scope) for you to tick in the PMS.",
+    note: notFiled
+      ? "⚠ The attachment" + (n > 1 ? "s were" : " was") + " not filed: a pipeline project keeps the email text only. Save the RFP / RFQ file" + (n > 1 ? "s" : "") + " into the project's Proposals folder in SharePoint, or Claude will ask you for " + (n > 1 ? "them" : "it") + "."
+      : "",
+  };
+}
+// email: { subject, from, date } of the open message; any may be "".
+function buildProposalIntakeUrl(project, email) {
+  const num = project && project.projectNumber ? String(project.projectNumber).trim() : "";
+  const name = (project && project.name ? String(project.name).trim() : "") || "this project";
+  const label = (num ? num + " " : "") + name;
+  const ref = num || name;
+  const e = email || {};
+  const subj = String(e.subject || "").trim().slice(0, 200);
+  const which = subj
+    ? "the email \"" + subj + "\"" + (e.from ? " from " + e.from : "") + (e.date ? ", dated " + e.date : "")
+    : "the request email";
+  return "https://claude.ai/new?q=" + encodeURIComponent([
+    "Set up the proposal record for " + label + " in the Setty PMS from the request we received. I just saved " + which + " to the project. Read it and fill in the record so I do not have to type it.",
+    "",
+    "Use the Setty PMS connector:",
+    "1. search_emails for this project (\"" + ref + "\") and read that email and every message in its thread with read_email. Then look in the project's Proposals folder (list_project_documents with library \"Proposals\" and folderMatch set to a distinctive word from the project name) and read any RFP, RFQ, scope of work or addendum there with read_document, end to end. If read_email says an attachment was not filed and it is not in the Proposals folder either, tell me which file to save there and stop.",
+    "2. Save what those documents state with save_proposal_intake (projectNumber: \"" + ref + "\"), following that tool's field rules. Never estimate: leave blank what is not stated. It stages the facts for me to tick; it does not change the record. If that tool is not available, say so and I will use the prompt in the PMS instead.",
+    "3. Then tell me in a few lines: what the job is, whether a fee is asked for now or only qualifications, what is due and when, and what the documents do not say. Remind me to open the project in the PMS (Proposal section, \"Set up from the request\"), refresh the tab, tick the facts and press Apply.",
+  ].join("\n"));
+}
+function refreshProposalIntakeRow() {
+  const row = document.getElementById("proposalIntakeRow");
+  if (!row) return;
+  let st = { show: false };
+  try {
+    const pipeline = !!selectedProject && !isProjectAwarded(selectedProject);
+    const saved = (pipeline && emailItem && emailItem.itemId) ? findSavedEmailRecord(selectedProject, getCurrentMessageRecordId()) : null;
+    st = proposalIntakeState(selectedProject, pipeline, saved, emailFileAttachmentCount());
+  } catch (e) { console.warn("[proposal-intake] row not refreshed:", e && e.message); }
+  row.style.display = st.show ? "block" : "none";
+  if (!st.show) return;
+  const btn = document.getElementById("proposalIntakeBtn");
+  const note = document.getElementById("proposalIntakeNote");
+  document.getElementById("proposalIntakeText").textContent = st.text;
+  if (btn) { btn.textContent = st.label; btn.disabled = !st.canRun; }
+  if (note) { note.textContent = st.note || ""; note.style.display = st.note ? "block" : "none"; }
+}
+function openProposalIntakeChat() {
+  if (!selectedProject) return;
+  let email = {};
+  try {
+    const item = Office.context.mailbox.item;
+    // Read mode only: a compose item's subject is an async object, not a string.
+    if (item && typeof item.subject === "string") {
+      email = {
+        subject: item.subject,
+        from: (item.from && (item.from.displayName || item.from.emailAddress)) || "",
+        date: item.dateTimeCreated ? new Date(item.dateTimeCreated).toISOString().slice(0, 10) : "",
+      };
+    }
+  } catch (e) { /* the prompt falls back to "the request email" */ }
+  openExternalUrl(buildProposalIntakeUrl(selectedProject, email));
+}
+
 function applyPipelineUiRules() {
   const isPipeline = !!selectedProject && !isProjectAwarded(selectedProject);
   const hint = document.getElementById("projectPipelineHint");
@@ -3753,6 +3846,7 @@ function applyPipelineUiRules() {
     if (!btn) return;
     btn.disabled = isPipeline && !keepEnabled.has(id);
   });
+  refreshProposalIntakeRow();
 }
 
 function refreshOneNoteLinkBanner() {
