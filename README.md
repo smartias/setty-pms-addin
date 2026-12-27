@@ -49,6 +49,15 @@ These can be simple SETTY logo PNGs. The add-in will work without them but Outlo
 
 ## How It Works
 
+**New opportunity (More actions):** for a request that is not in the PMS yet and
+came in one email. "New opportunity from this email" opens a short form (name
+from the subject, sender's firm from the directory) and one button that runs in
+order: create the pipeline record (`newOpportunityRecord`, marked
+`createdVia: "outlook"`; the PMS fills its phase schedule on load), create the
+Proposals folder, save the email, file its attachments. A failed step is named
+and does not undo the earlier ones. The last step is a button that opens Claude
+to read the request (`newOpportunity.test.mjs`).
+
 **Proposals (pipeline projects):** once the request email is saved to a project that
 is not awarded yet, the pane shows "Have Claude set up the proposal". It opens
 Claude with a prompt that reads the email and the project's Proposals folder

@@ -362,6 +362,14 @@ function setupEventListeners() {
   document.getElementById("logSubBtn").onclick       = () => { prefillSub(); showView("subView"); };
   document.getElementById("noteBack").onclick    = () => showView("mainView");
   document.getElementById("actionItemBack").onclick = () => showView("mainView");
+  { const g = id => document.getElementById(id);
+    if (g("newOpportunityBtn")) g("newOpportunityBtn").onclick = openNewOpportunity;
+    if (g("newOppBack")) g("newOppBack").onclick = () => showView("mainView");
+    if (g("newOppDoneBtn")) g("newOppDoneBtn").onclick = () => showView("mainView");
+    if (g("newOppGoBtn")) g("newOppGoBtn").onclick = () => { void runNewOpportunity(); };
+    if (g("newOppName")) g("newOppName").oninput = refreshNewOppDuplicate;
+    if (g("newOppClaudeBtn")) g("newOppClaudeBtn").onclick = openProposalIntakeChat;
+    if (g("newOppOpenPmsBtn")) g("newOppOpenPmsBtn").onclick = () => { if (selectedProject) openExternalUrl(PMS_PROJECT_BASE_URL + encodeURIComponent(selectedProject.id)); }; }
   document.getElementById("rfiBack").onclick     = () => showView("mainView");
   document.getElementById("subBack").onclick     = () => showView("mainView");
   // Response/review views (RFI Log Response, Submittal Log Review)
@@ -4118,6 +4126,219 @@ async function fileRequestAttachments(project, item) {
   } finally {
     _proposalFiling = false;
     refreshProposalIntakeRow();
+  }
+}
+// ── New opportunity from this email (More actions) ─────────────────────────
+// One flow for a request that is not in the PMS yet, assuming it came in one
+// email: (1) create the pipeline record, (2) create its Proposals folder,
+// (3) save the email and file its attachments there, (4) hand it to Claude to
+// read and stage the facts. Steps 1 to 3 run from one button; step 4 is a
+// button of its own because a browser only opens Claude on a click.
+// "RE: [EXTERNAL] FW: RFQ - Res Hall Master Plan" -> "RFQ - Res Hall Master Plan"
+function cleanOpportunityName(subject) {
+  let t = String(subject || "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  for (let i = 0; i < 8; i++) {
+    const next = t.replace(/^(?:(?:re|fw|fwd)\s*:\s*|\[\s*(?:external|ext)\s*\]\s*:?\s*|external\s*:\s*)/i, "").trim();
+    if (next === t) break;
+    t = next;
+  }
+  return t.replace(/\s+/g, " ").slice(0, 140).trim();
+}
+// "2026 — Res Hall Master Plan": the name the PMS gives a proposal folder
+// (createProposalFolder in SettyPMS.html).
+function proposalFolderNameFor(name, year) {
+  return year + " \u2014 " + (String(name || "Unnamed").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-").trim().replace(/[. ]+$/, "") || "Unnamed");
+}
+// A project already in the PMS with this name (spelling aside), or null.
+function findOpportunityDuplicate(projects, name) {
+  const k = companySquashName(name);
+  if (!k) return null;
+  return (projects || []).find(p => p && companySquashName(p.name) === k) || null;
+}
+// The pipeline record. The simple fields mirror newProject() in SettyPMS.html;
+// phases stays empty and createdVia marks it, so the PMS fills the default
+// schedule on load (withOutlookPursuitDefaults there). Pure: f carries
+// { id, name, prime, dueDate, today, by, mkId }.
+function newOpportunityRecord(f) {
+  const mk = f.mkId;
+  return {
+    id: f.id, name: f.name, projectNumber: "", projectManager: "", deputyProjectManager: "",
+    prime: f.prime || "", projectAddress: "", projectCity: "", projectState: "",
+    status: "Proposal Due", proposalDueDate: f.dueDate || "", probability: 50,
+    clientName: "", clientContact: "",
+    projectContacts: { proposal: [], pm: [], contract: [], accounting: [] },
+    contractStatus: "Waiting for NTP/Contract", contractNotes: "", feeType: "Lump Sum",
+    primeProjectNumber: "", contractNumber: "", contractDate: "",
+    contractFolderUrl: "", projectFolderUrl: "", proposalFolderUrl: "",
+    feeCalculatorSubs: [], rfis: [], submittals: [], submittalRegister: [],
+    rfiDueDays: 5, submittalDueDays: 10, phaseSubFees: {}, contractExpirationDate: "",
+    archived: false, checklists: [], buildingCategory: "Office", squareFootage: 0,
+    manualConstructionCost: 0, projectType: "Type II New Construction",
+    disciplinePercentOverrides: {}, phases: [], feeScheduleFinalized: false,
+    teamMembers: [
+      { id: mk(), name: "", role: "Project Manager", rate: 0 },
+      { id: mk(), name: "", role: "Deputy Project Manager", rate: 0 },
+    ],
+    milestones: [], changeOrders: [], invoices: [], startDate: f.today,
+    isTaskOrder: false, taskOrderTermContractId: "", taskOrderNumber: "",
+    relatedGroup: "", relatedRole: "", scopeContent: "", scopeLocked: false, scopeAuditLog: [],
+    proposalFinalized: null, notes: [], oneNoteUrl: "", oneNoteNotebookUrl: "",
+    oneNoteNotebookId: "", teamsOneNoteNotebookId: "", teamsOneNoteUrl: "",
+    teamsChannelFolderUrl: "", externalLinks: [], clientUploadsFolderUrl: "",
+    settyDeliverablesFolderUrl: "", reimbursableBudget: 0, reimbursables: [],
+    createdVia: "outlook", createdAt: f.today, createdBy: f.by || "",
+  };
+}
+// The checklist under the button. steps: [{ label, state, note }], state one of
+// "todo" | "run" | "ok" | "warn" | "skip". Pure.
+function newOppStepsHtml(steps) {
+  const icon = { todo: "○", run: "⏳", ok: "✓", warn: "⚠", skip: "–" };
+  const color = { todo: "#888", run: "#444", ok: "#1a7f37", warn: "#9a6700", skip: "#888" };
+  return steps.map((st, i) =>
+    '<div style="display:flex;gap:6px;margin:3px 0;color:' + color[st.state] + ';"><span style="width:16px;flex:none;">' + icon[st.state] + '</span>' +
+    '<span><b>' + (i + 1) + '. ' + escHtml(st.label) + '</b>' + (st.note ? '<br/><span style="font-size:12px;">' + escHtml(st.note) + '</span>' : '') + '</span></div>').join("");
+}
+let _newOppRunning = false;
+function refreshNewOppDuplicate() {
+  const box = document.getElementById("newOppDup");
+  const name = (document.getElementById("newOppName") || {}).value || "";
+  if (!box) return;
+  const dup = findOpportunityDuplicate(allProjects, name);
+  if (!dup) { box.style.display = "none"; box.innerHTML = ""; return; }
+  box.innerHTML = "⚠ The PMS already has <b>" + escHtml(dup.name || "") + "</b>" + (dup.projectNumber ? " (" + escHtml(dup.projectNumber) + ")" : "") +
+    '. If this email is for that job, <a href="#" id="newOppUseExisting">file it there instead</a>. Pressing the button below creates a second record.';
+  box.style.display = "block";
+  const a = document.getElementById("newOppUseExisting");
+  if (a) a.onclick = e => { e.preventDefault(); setSelectedProject(dup, true); showView("mainView"); };
+}
+function openNewOpportunity() {
+  const g = id => document.getElementById(id);
+  const item = emailItem;
+  if (!item || isComposeMode() || typeof item.subject !== "string") {
+    setStatus("actionStatus", "error", "Open the email the request came in on, then choose New opportunity.");
+    return;
+  }
+  if (_newOppRunning) { showView("newOppView"); return; }
+  g("newOppName").value = cleanOpportunityName(item.subject);
+  const sender = (item.from && item.from.emailAddress) || "";
+  const firm = getClientByEmail(sender);
+  g("newOppPrime").value = (firm && firm.name) || "";
+  g("newOppDue").value = "";
+  setStatus("newOppStatus", "", "");
+  g("newOppSteps").style.display = "none"; g("newOppSteps").innerHTML = "";
+  ["newOppClaudeBtn", "newOppOpenPmsBtn", "newOppDoneBtn"].forEach(id => { g(id).style.display = "none"; });
+  g("newOppGoBtn").style.display = ""; g("newOppGoBtn").disabled = false;
+  ["newOppName", "newOppPrime", "newOppDue"].forEach(id => { g(id).disabled = false; });
+  refreshNewOppDuplicate();
+  showView("newOppView");
+}
+async function runNewOpportunity() {
+  if (_newOppRunning) return;
+  const g = id => document.getElementById(id);
+  const name = g("newOppName").value.replace(/\s+/g, " ").trim();
+  if (!name) { setStatus("newOppStatus", "error", "Give the opportunity a name first."); return; }
+  const item = emailItem;
+  const genAtStart = itemContextGeneration;
+  if (!item || typeof item.subject !== "string") { setStatus("newOppStatus", "error", "Open the request email first."); return; }
+  _newOppRunning = true;
+  setStatus("newOppStatus", "", "");
+  g("newOppGoBtn").disabled = true;
+  ["newOppName", "newOppPrime", "newOppDue"].forEach(id => { g(id).disabled = true; });
+  const names = openEmailAttachmentNames(item).filter(n => !SIGNATURE_IMAGE_NAME_RE.test(n));
+  const steps = [
+    { label: "Create the PMS record", state: "todo", note: "" },
+    { label: "Create the Proposals folder", state: "todo", note: "" },
+    { label: "Save this email", state: "todo", note: "" },
+    { label: names.length ? "File " + names.length + " attachment" + (names.length > 1 ? "s" : "") + " for Claude" : "File the attachments", state: "todo", note: "" },
+  ];
+  const paint = () => { const el = g("newOppSteps"); el.style.display = "block"; el.innerHTML = newOppStepsHtml(steps); };
+  const set = (i, state, note) => { steps[i].state = state; steps[i].note = note || ""; paint(); };
+  const tel = telemetryBegin("new-opportunity", {});
+  let project = null, failed = null;
+  try {
+    // 1. The record.
+    set(0, "run");
+    await settyAuthReady;
+    if (_signedOutForSaves()) throw new Error(SIGNED_OUT_SAVE_MSG);
+    const today = new Date().toISOString().slice(0, 10);
+    project = newOpportunityRecord({ id: uid(), name, prime: g("newOppPrime").value.trim(), dueDate: g("newOppDue").value || "", today, by: _getCurrentUserEmail() || "", mkId: uid });
+    const res = await fetchWithRetry(SUPABASE_URL + "/rest/v1/pms_projects", {
+      method: "POST",
+      headers: { ...SB_HEADERS, "Prefer": "return=representation" },
+      body: JSON.stringify({ id: project.id, project: _projectMinusEmails(project), version: 1, updated_at: new Date().toISOString(), updated_by: _getCurrentUserEmail() || null }),
+    }, { label: "sb new opportunity", timeoutMs: 60000, maxAttempts: 1 });
+    if (res.status === 401 || res.status === 403) throw new Error("Your PMS role cannot create projects. Ask an admin for project edit access, or have someone create it in the PMS.");
+    if (!res.ok) throw new Error("The PMS did not accept the new record (HTTP " + res.status + ").");
+    const rows = await res.json().catch(() => []);
+    if (!rows || !rows.length) throw new Error("Your PMS role cannot create projects. Ask an admin for project edit access, or have someone create it in the PMS.");
+    tel.project_id = project.id;
+    _projectVersionCache.set(project.id, rows[0].version || 1);
+    allProjects = [project].concat(allProjects.filter(p => p.id !== project.id));
+    set(0, "ok", name);
+
+    // 2. The folder. A failure here does not stop the email from being saved.
+    set(1, "run");
+    try {
+      const token = await getToken();
+      const made = await graphFetch("POST", "/drives/" + SP_PROPOSALS_DRIVE_ID + "/root/children",
+        { name: proposalFolderNameFor(name, new Date().getFullYear()), folder: {}, "@microsoft.graph.conflictBehavior": "rename" }, token);
+      if (!made || !made.webUrl) throw new Error("SharePoint did not return the new folder.");
+      project = await applyLocalChangeAndSave(project.id, p => ({ ...p, proposalFolderUrl: made.webUrl }));
+      set(1, "ok", made.name || "");
+    } catch (e) {
+      console.warn("[new-opportunity] folder:", e && e.message);
+      set(1, "warn", "Not created: " + humanizeError(e) + " Create it in the PMS (Overview tab, Proposal Folder), then use the File button on this email.");
+    }
+
+    // 3. The email. The user may have clicked another email meanwhile: then
+    // the record and folder stand, and nothing is filed under the wrong email.
+    if (itemContextGeneration !== genAtStart || emailItem !== item) {
+      set(2, "warn", "You moved to another email, so this one was not saved. Open the request again, pick " + name + " and press Save to Project.");
+      set(3, "skip");
+    } else {
+      set(2, "run");
+      project = allProjects.find(p => p.id === project.id) || project;
+      setSelectedProject(project, true);
+      await _doSaveToProjectRecordOnly(true);
+      await ensureProjectEmailMeta(project.id, { force: true });
+      const saved = !!findSavedEmailRecord(project, getCurrentMessageRecordId());
+      if (!saved) {
+        set(2, "warn", "The email was not saved. Go back and press Save to Project.");
+        set(3, "skip");
+      } else {
+        set(2, "ok", "Saved to the record.");
+        // 4. The attachments.
+        if (!names.length) set(3, "skip", "This email has no attachments. If the request is a link, save the file into the Proposals folder by hand.");
+        else if (!project.proposalFolderUrl) set(3, "warn", "No folder to file into yet (step 2).");
+        else {
+          set(3, "run");
+          await fileRequestAttachments(project, item);
+          const m = _proposalFileMsg;
+          if (m && m.kind === "ok") set(3, "ok", m.text.replace(/^✓\s*/, ""));
+          else set(3, "warn", m ? m.text.replace(/^⚠\s*/, "") : "The attachments were not filed.");
+        }
+      }
+    }
+  } catch (e) {
+    failed = e;
+    const i = steps.findIndex(st => st.state === "run");
+    if (i >= 0) set(i, "warn", humanizeError(e));
+    setStatus("newOppStatus", "error", "✗ " + humanizeError(e));
+  } finally {
+    _newOppRunning = false;
+    telemetryEnd(tel, failed ? "failed" : steps.some(st => st.state === "warn") ? "partial" : "success", failed);
+    if (project && steps[0].state === "ok") {
+      g("newOppGoBtn").style.display = "none";
+      const emailSaved = steps[2].state === "ok";
+      g("newOppClaudeBtn").style.display = emailSaved ? "" : "none";
+      g("newOppOpenPmsBtn").style.display = "";
+      g("newOppDoneBtn").style.display = "";
+      if (emailSaved) setStatus("newOppStatus", "success", "Last step: press the button below. Claude reads the request and stages the client, dates, contacts and scope for you to tick in the PMS.");
+      try { refreshProposalIntakeRow(); } catch {}
+    } else {
+      g("newOppGoBtn").disabled = false;
+      ["newOppName", "newOppPrime", "newOppDue"].forEach(id => { g(id).disabled = false; });
+    }
   }
 }
 // email: { subject, from, date } of the open message; any may be "".
@@ -15792,7 +16013,7 @@ function showView(id) {
   // Hide loading spinner on first real view
   const loading = document.getElementById("loadingView");
   if (loading) loading.style.display = "none";
-  ["signInView","mainView","noteView","actionItemView","rfiView","subView","rfiResponseView","subReviewView","datesView","peopleView","contactView","followupsView"].forEach(v => {
+  ["signInView","mainView","noteView","actionItemView","rfiView","subView","rfiResponseView","subReviewView","datesView","peopleView","contactView","followupsView","newOppView"].forEach(v => {
     const el = document.getElementById(v);
     if (el) el.classList.toggle("active", v === id);
   });
