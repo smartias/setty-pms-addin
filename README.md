@@ -62,6 +62,15 @@ for emails saved earlier or logged automatically. A file already in the folder
 is never replaced, signature pictures are skipped, and a refused upload is named
 (`proposalIntakeButton.test.mjs`).
 
+**File descriptions:** an attachment the pane files in SharePoint (an awarded
+project's email folder, or a pipeline project's proposal folder) gets its
+built-in Description set: the email's subject, sender and date, the project and
+who filed it (`attachmentDescription`, `attachmentDescription.test.mjs`). A file
+that was already there is not touched. A refusal never fails the save: the
+proposal row names it, and an email save records it in `pms_addin_telemetry`
+(operation `attachment-descriptions`). The email folder's `_pms-metadata.json`
+also carries the email's subject, sender and date.
+
 **Saved-email card (awarded projects):** once an email with attachments is saved
 to SharePoint, the "✓ Saved" card carries "Have Claude read the attachments". It opens
 Claude to read the files filed with the open email and say what each one is,
