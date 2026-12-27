@@ -1813,9 +1813,21 @@ function refreshEmailSavedIndicator(animate = false) {
       if (wasFiledToSharePoint && attCount && attCount > 0 && isProjectAwarded(projAtDraw)) {
         readEl.style.display = "flex";
         readEl.onclick = (e) => { e.preventDefault(); openExternalUrl(attachmentsReadUrl(projAtDraw)); };
+        // Has a read been saved beside the attachments already? Looked up
+        // after the card is drawn, and again when the pane gets focus back
+        // (the person returning from the Claude chat).
+        const key = existing.spFolderUrl + "|" + projAtDraw.id;
+        if (!_claudeReadCard || _claudeReadCard.key !== key) {
+          _claudeReadCard = { key, project: projAtDraw, spFolderUrl: existing.spFolderUrl };
+          const savedEl = confirmation.querySelector("#scClaudeReadLink");
+          if (savedEl) { savedEl.style.display = "none"; savedEl.onclick = null; }
+        }
+        void refreshClaudeReadLink(false);
       } else {
         readEl.style.display = "none";
         readEl.onclick = null;
+        _claudeReadCard = null;
+        void refreshClaudeReadLink(false);
       }
     }
     confirmation.style.display = "flex";
@@ -2692,6 +2704,8 @@ async function syncSelectedProjectTeam({ force = false, announce = false } = {})
 // Coming back to Outlook from the PMS: the pane regains focus / becomes visible.
 if (typeof window !== "undefined" && typeof document !== "undefined") {
   window.addEventListener("focus", () => { syncSelectedProjectTeam(); });
+  // Back from the Claude chat: has it saved its read beside the attachments?
+  window.addEventListener("focus", () => { if (_claudeReadCard) void refreshClaudeReadLink(false); });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") syncSelectedProjectTeam(); });
 }
 
@@ -15016,6 +15030,62 @@ function openSelectedProjectExplorer() {
 // Proposal drafting stays in the PMS Scope tab. Each entry is a prefilled
 // claude.ai/new URL whose first line is the trigger phrasing of the matching
 // claude.ai skill; still just the $0 URL hand-off pattern.
+// The reads Claude saved beside an email's attachments ("Claude read -
+// <date>.md", written by the chat the card's link opens), newest first. Pure
+// (claudeReadOnCard.test.mjs). children: the folder's Graph items.
+function claudeReadFiles(children) {
+  return (children || [])
+    .filter(c => c && !c.folder && /^claude read\b.*\.md$/i.test(String(c.name || "")))
+    .map(c => ({ name: c.name, webUrl: c.webUrl || "", at: c.lastModifiedDateTime || c.createdDateTime || "" }))
+    .sort((a, b) => String(b.at).localeCompare(String(a.at)));
+}
+// What the saved-email card says about them: "" when there are none.
+function claudeReadLabel(files) {
+  if (!files || !files.length) return "";
+  const d = files[0].at ? new Date(files[0].at) : null;
+  const day = d && !isNaN(d) ? " " + d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "";
+  return "📝 Claude's read is saved" + day + (files.length > 1 ? " (" + files.length + " reads)" : "") + ": open it →";
+}
+// Looks in the email's own SharePoint folder. A failed look leaves the card
+// as it was (it is only a look); the reason goes to the console.
+const _claudeReads = new Map(); // spFolderUrl -> { at, files }
+const CLAUDE_READ_MS = 60000;
+async function loadClaudeReads(project, spFolderUrl, force) {
+  const hit = _claudeReads.get(spFolderUrl);
+  if (!force && hit && Date.now() - hit.at < CLAUDE_READ_MS) return hit.files;
+  try {
+    const { driveId, libraryUrl } = await resolveSpIdsFor(project);
+    const path = spDrivePath(spFolderUrl, libraryUrl);
+    if (!path) return [];
+    const res = await graphFetch("GET", "/drives/" + driveId + "/root:/" + encodeDrivePath(path) + ":/children?$select=name,webUrl,folder,lastModifiedDateTime&$top=200");
+    const files = claudeReadFiles(res && res.value);
+    _claudeReads.set(spFolderUrl, { at: Date.now(), files });
+    return files;
+  } catch (e) {
+    console.warn("[claude read] could not list the email folder:", e && e.message);
+    return hit ? hit.files : [];
+  }
+}
+// Draws (or hides) the card's "Claude's read is saved" link. key guards
+// against the person having moved to another email while SharePoint answered.
+let _claudeReadCard = null; // { key, project, spFolderUrl } of the card on screen
+async function refreshClaudeReadLink(force) {
+  const el = document.getElementById("scClaudeReadLink");
+  const readEl = document.getElementById("scReadAttachmentsLink");
+  const card = _claudeReadCard;
+  if (!el) return;
+  if (!card) { el.style.display = "none"; el.onclick = null; return; }
+  const files = await loadClaudeReads(card.project, card.spFolderUrl, force);
+  if (_claudeReadCard !== card) return;
+  const label = claudeReadLabel(files);
+  if (!label) { el.style.display = "none"; el.onclick = null; }
+  else {
+    el.textContent = label;
+    el.style.display = "flex";
+    el.onclick = (e) => { e.preventDefault(); if (files[0].webUrl) openExternalUrl(files[0].webUrl); else openExternalUrl(card.spFolderUrl); };
+  }
+  if (readEl) readEl.textContent = label ? "📎 Have Claude read the attachments again →" : "📎 Have Claude read the attachments →";
+}
 // The sentence that tells Claude which email is open (read mode only).
 function openEmailLead() {
   // Current email context. Read mode only: compose items expose subject as an
