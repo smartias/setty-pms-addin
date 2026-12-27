@@ -100,3 +100,5 @@ The task pane opens on the right with:
 - The add-in reads emails from your mailbox only (not shared mailboxes) unless you have delegate access
 - Contact extraction uses heuristic parsing — works well for standard email signatures but may need manual cleanup for unusual formats
 - Admin deployment requires M365 Global Admin or Exchange Admin role
+
+- **Pipeline projects show their prime.** In the project picker, the suggestions and the selected badge, a pipeline project shows "with <prime>" in the small line where an awarded project shows its number (`projectSmallLabel`, `pipelinePrimeLabel.test.mjs`): one job can be pursued with several primes, each its own PMS record. Awarded projects are unchanged.
