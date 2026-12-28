@@ -1428,7 +1428,11 @@ async function caMarkAssignEmailed(kind, id, ids) {
     try {
       await applyLocalChangeAndSave(projectId, (p) => {
         const key = _caListKey(kind);
-        p[key] = (p[key] || []).map(r => r.id === id ? { ...r, assignEmailed: stamp } : r);
+        // Same rule as the PMS and the Tracker (caStatusAfterEmailed): a submittal
+        // still "Received" moves to "Under Review"; any other status, and every
+        // RFI, is left as it is.
+        p[key] = (p[key] || []).map(r => r.id !== id ? r
+          : { ...r, assignEmailed: stamp, ...(kind !== "rfi" && r.status === "Received" ? { status: "Under Review" } : {}) });
         return p;
       });
       return true;
