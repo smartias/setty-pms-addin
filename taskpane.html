@@ -8,7 +8,7 @@
   <meta http-equiv="Pragma" content="no-cache"/>
   <meta http-equiv="Expires" content="0"/>
   <title>Setty PMS</title>
-  <script>window.__appVersion = "2026-12-28-reviewer-questions";</script>
+  <script>window.__appVersion = "2026-12-28-shared-assign-email";</script>
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
   <script src="msal-browser-4.30.0.min.js"></script>
   <!-- Which Microsoft sign-in the pane uses: Outlook's own account, or its popup. -->
@@ -20,6 +20,11 @@
        project's folder is in (its existing folder's, its region's own site, or NY).
        If it fails to load, only projects already on NY can be filed to. -->
   <script src="https://smartias.github.io/setty-pms/spRegionDrive.js"></script>
+  <!-- The reviewer's assignment email (caReviewEmail.js, same origin): the one
+       builder the PMS and the Tracker use, so the pane's email matches theirs.
+       Keep ?v= equal to CA_REVIEW_EMAIL_VERSION in setty-pms. If it fails to
+       load, the pane makes its own older layout. -->
+  <script src="https://smartias.github.io/setty-pms/caReviewEmail.js?v=2026-12-28a"></script>
   <!-- Shared CA rules (same origin as setty-auth.js): the portal notification
        parsers and the discipline guesser the Tracker and the connector use.
        Hung on window.CaIntake; if it fails to load, portal emails are simply
@@ -1920,6 +1925,6 @@
   stale JS until the WebView2 cache naturally expires.
 -->
 <datalist id="caCompanyList"></datalist>
-<script src="taskpane.js?v=2026-12-28-reviewer-questions"></script>
+<script src="taskpane.js?v=2026-12-28-shared-assign-email"></script>
 </body>
 </html>

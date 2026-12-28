@@ -11755,6 +11755,30 @@ function caAssignmentEmailHtml({ kind, item, project, assignee, folderUrl }) {
     `<a href="${esc(href)}" style="color:${primary ? "#ffffff" : "#111827"};text-decoration:none;font-size:13px"><span style="color:${primary ? "#ffffff" : "#111827"}">${text}</span></a></td>`;
   const cells = [pmsUrl && cell(pmsUrl, true, "Open in the PMS"), folderUrl && cell(folderUrl, !pmsUrl, "SharePoint folder")].filter(Boolean);
   const buttons = cells.length ? `<table cellspacing="0" cellpadding="0" border="0" style="border-collapse:separate;margin:18px 0"><tr>${cells.join('<td width="8" style="width:8px">&nbsp;</td>')}</tr></table>` : "";
+  // The PMS and the Tracker build this email in caReviewEmail.js (loaded from
+  // the PMS site in taskpane.html). When it is here the pane uses it, so all
+  // three make the same email; only the greeting line is the pane's own. The
+  // rest of this function is what is sent if that file did not load.
+  const shared = typeof window !== "undefined" && window.CaReviewEmail;
+  if (shared && typeof shared.assignEmail === "function") {
+    const longDate = (s) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(s || "")); if (!m) return String(s || "");
+      return ["January","February","March","April","May","June","July","August","September","October","November","December"][+m[2] - 1] + " " + (+m[3]) + ", " + m[1]; };
+    const ai = item.aiReview || null;
+    const docs = ai && Array.isArray(ai.docLinks) ? ai.docLinks.filter(Boolean) : [];
+    const drivePath = (l) => { const p = String(l.path || "").replace(/^\/+|\/+$/g, "").replace(/\//g, "\\"); const d = String(l.drive || "").trim();
+      return /^[A-Za-z]$/.test(d) ? d.toUpperCase() + ":\\" + p : (d ? d + " drive: " : "") + p; };
+    const mail = shared.assignEmail({
+      isRFI, number: item.number, subject: title, question: isRFI ? item.description : "",
+      projectName: project.name, projectNumber: project.projectNumber,
+      discipline: [!isRFI && item.specSection ? "Spec " + item.specSection : "", item.discipline || ""].filter(Boolean).join(" \u00b7 "),
+      from: item.from, fromGc: item.fromGc, fromSub: item.fromSub,
+      dueText: item.dueDate ? longDate(item.dueDate) : "", receivedText: item.dateReceived ? longDate(item.dateReceived) : "",
+      deepLink: pmsUrl, spFolderUrl: folderUrl || "", driveRows: [],
+      ai, links: [...docs.filter(l => /^https:\/\//i.test(l.url)), ...docs.filter(l => !l.url && l.drive && l.path).map(l => ({ label: l.label, kind: l.kind, path: drivePath(l) }))],
+      pmName: (project.settyPm || "").trim(), issueWhere: caIssueGuide(project.caPortal && project.caPortal.platform, isRFI).where,
+    });
+    return `<p style="font-family:Segoe UI,Arial,sans-serif;font-size:13px;color:#111827">Hi${assignee?.first ? " " + esc(assignee.first) : ""},</p>` + mail.html;
+  }
   return `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:13px;color:#111827;max-width:680px">` +
     `<p>Hi${assignee?.first ? " " + esc(assignee.first) : ""},</p>` +
     `<div style="font-size:12px;color:#6B7280;margin-bottom:4px">Assigned to you for review</div>` +
