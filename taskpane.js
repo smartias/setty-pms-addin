@@ -1576,6 +1576,15 @@ function _applyChipPresenceUiToggles(hasChips) {
     const el = document.querySelector(sel);
     if (el) el.style.display = "none";
   }
+  // The green "Logged to project record" card says nothing the chip does not.
+  // It stays only while it carries "Have Claude read the attachments" (or the
+  // saved read), which is offered nowhere else. Emails with no RFI or
+  // submittal chip keep the card as before.
+  const card = document.getElementById("saveConfirmation");
+  if (card) {
+    const shown = (id) => { const el = card.querySelector(id); return !!el && el.style.display !== "none" && el.style.display !== ""; };
+    if (!shown("#scReadAttachmentsLink") && !shown("#scClaudeReadLink")) card.style.display = "none";
+  }
 }
 // One email often carries several submittals (a transmittal) or RFIs. The chip
 // row hides the "Log as RFI / Submittal" buttons, which used to leave no way to
@@ -1653,7 +1662,9 @@ function refreshLoggedArtifactChips() {
       const btnColor = a.kind === "rfi" ? "#1e40af" : "#6d28d9";
       const idAttr = a.id.replace(/"/g, "&quot;");
       actionHtml = `<button data-action="${action}" data-id="${idAttr}" style="align-self:flex-start;background:${btnColor};color:white;border:none;border-radius:6px;padding:5px 12px;font-size:11px;font-weight:600;cursor:pointer;margin-left:6px;">${label}</button>` +
-        `<button data-action="claude-ca-review" data-id="${idAttr}" title="Opens your Claude seat prefilled to review this ${a.kind === "rfi" ? "RFI" : "submittal"} and save a suggested ${a.kind === "rfi" ? "response" : "response + stamp"} back to the PMS" style="align-self:flex-start;background:#374151;color:white;border:none;border-radius:6px;padding:5px 12px;font-size:11px;font-weight:600;cursor:pointer;">${a.aiState === "ready" ? "🤖 Re-review" : a.aiState === "reviewing" ? "🤖 Claude is reviewing…" : a.aiState === "stalled" ? "⏳ Claude stalled · re-send" : a.aiState === "notstarted" ? "⏳ Claude hasn't started · re-send" : a.aiState === "waiting" ? "⏳ Waiting for Claude · re-send" : "🤖 Send to Claude"}</button>`;
+        // Once the review is saved the chip says "review waiting" and this button
+        // goes: Re-review is inside Log Response / Log Review, on the review itself.
+        (a.aiState === "ready" ? "" : `<button data-action="claude-ca-review" data-id="${idAttr}" title="Opens your Claude seat prefilled to review this ${a.kind === "rfi" ? "RFI" : "submittal"} and save a suggested ${a.kind === "rfi" ? "response" : "response + stamp"} back to the PMS" style="align-self:flex-start;background:#374151;color:white;border:none;border-radius:6px;padding:5px 12px;font-size:11px;font-weight:600;cursor:pointer;">${a.aiState === "reviewing" ? "🤖 Claude is reviewing…" : a.aiState === "stalled" ? "⏳ Claude stalled · re-send" : a.aiState === "notstarted" ? "⏳ Claude hasn't started · re-send" : a.aiState === "waiting" ? "⏳ Waiting for Claude · re-send" : "🤖 Send to Claude"}</button>`);
     }
     // Open items also get the PMS deep link and the assignment action, so the
     // person who logged the item can hand it to an engineer from Outlook once
