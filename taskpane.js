@@ -1390,9 +1390,13 @@ function buildCaReviewSeatUrl(kind, record) {
   return "https://claude.ai/new?q=" + encodeURIComponent([
     "Review this " + (isRFI ? "RFI" : "submittal") + " for " + projLabel + ": " + (record.number || "(unnumbered)") + (subject ? " — \"" + subject + "\"" : "") + ".",
     "",
-    "Use the Setty PMS connector and the submittal-rfi-review skill: start with get_ca_review_packet for it (one call: it marks the review as under way in the PMS and returns the item, its filed attachments with their text, the sheets it names and the governing spec section; if that tool is not available, call mark_ca_review_started first and then read_rfi_submittal), review it against the current issued drawing set and the governing spec section, then save the suggested " + (isRFI ? "response" : "response and stamp") + ", internal notes, and cost/scope red flags with save_ca_review so they appear in the PMS for my sign-off." + (record.spFolderUrl ? " The contractor's " + (isRFI ? "attachments are" : "cut sheet and attachments are") + " filed in the item's SharePoint folder: " + record.spFolderUrl + " — open it with list_project_documents {projectNumber, folderUrl} (look under IN)" : " The contractor's " + (isRFI ? "attachments" : "cut sheet and attachments") + " are filed in the item's SharePoint folder (read_rfi_submittal returns spFolderUrl; open it with list_project_documents {projectNumber, folderUrl}, look under IN)") + (isRFI ? "." : ", read the cut sheet with read_document and render the marked page with view_drawing DIRECT mode to confirm the MARKED selection — what's circled/highlighted/checked — against the spec and schedule basis of design; the marking is what you're reviewing, not just the notification metadata. Ask me to attach the PDF only if the folder has no cut sheet.") + " If it isn't logged in the PMS yet, backfill it from the filed PDF or notification email first with backload_ca_item.",
+    "Use the Setty PMS connector and the submittal-rfi-review skill: start with get_ca_review_packet for it (one call: it marks the review as under way in the PMS and returns the item, its filed attachments with their text, the sheets it names and the governing spec section; if that tool is not available, call mark_ca_review_started first and then read_rfi_submittal), review it against the current issued drawing set and the governing spec section, then save the suggested " + (isRFI ? "response" : "response and stamp") + ", internal notes, and cost/scope red flags with save_ca_review so they appear in the PMS for my sign-off." + (record.spFolderUrl ? " The contractor's " + (isRFI ? "attachments are" : "cut sheet and attachments are") + " filed in the item's SharePoint folder: " + record.spFolderUrl + " — open it with list_project_documents {projectNumber, folderUrl} (look under IN)" : " The contractor's " + (isRFI ? "attachments" : "cut sheet and attachments") + " are filed in the item's SharePoint folder (read_rfi_submittal returns spFolderUrl; open it with list_project_documents {projectNumber, folderUrl}, look under IN)") + (isRFI ? "." : ", read the cut sheet with read_document and render the marked page with view_drawing DIRECT mode to confirm the MARKED selection — what's circled/highlighted/checked — against the spec and schedule basis of design; the marking is what you're reviewing, not just the notification metadata. Ask me to attach the PDF only if the folder has no cut sheet.") + " If it isn't logged in the PMS yet, backfill it from the filed PDF or notification email first with backload_ca_item." + CA_REVIEWER_QUESTIONS_ASK,
   ].join("\n"));
 }
+// The reviewer reads the saved review (this pane, the PMS item window, the
+// assignment email), not the Claude chat: the chat is usually the person who
+// logged the item. Same sentence as the PMS (CA_REVIEWER_QUESTIONS_ASK).
+const CA_REVIEWER_QUESTIONS_ASK = " The reviewing engineer will usually not read this chat, only what you save: put every question they have to answer in save_ca_review's reviewerQuestions (they show in the PMS item window and the assignment email), not only in your reply here.";
 // Chip-button handler: resolve the artifact by id in the selected project's
 // cache and open the review seat. Works for both just-logged and older items.
 function openClaudeCaReview(id) {
@@ -11778,6 +11782,12 @@ function caAiEmailHtml(kind, ai) {
   let h = `<div style="margin:18px 0;border:1px solid #E5E7EB;padding:14px 16px;font-size:13px;line-height:1.5;color:#111827">` +
     caEmailCaption("Claude's review &middot; a suggestion to check, not an answer");
   if (ai.reviewedAgainstSet) h += `<div style="font-size:12px;color:#6B7280">Checked against ${esc(ai.reviewedAgainstSet)}</div>`;
+  // Claude's questions for the reviewer lead the section: the reviewer does
+  // not read the chat, so this email is where they see them.
+  const qs = (Array.isArray(ai.reviewerQuestions) ? ai.reviewerQuestions : []).map(q => String(q || "").trim()).filter(Boolean);
+  if (qs.length) h += `<div style="margin:10px 0 4px;border:1px solid #EAB308;background:#FEF9C3;padding:10px 12px">` +
+    `<div style="font-size:12px;font-weight:700;margin-bottom:4px">Questions for you &middot; please answer before this goes back</div>` +
+    `<ol style="margin:0 0 0 20px;padding:0">${qs.map(q => `<li style="margin:0 0 4px">${nl(q)}</li>`).join("")}</ol></div>`;
   // A red flag is a string (old reviews) or { title, action, sheets, evidence,
   // severity } (current). Never dump the object: render each part as text.
   const flagHtml = (f) => {
@@ -13452,6 +13462,15 @@ function renderCaAiReviewPanel(kind, id) {
     `<button data-ca="dismiss" style="background:none;color:var(--text-soft,#94a3b8);border:1px solid var(--border-strong,#475569);border-radius:6px;padding:3px 8px;font-size:10.5px;font-weight:600;cursor:pointer;">Dismiss</button>` +
     `</div>` +
     `<div style="font-size:11px;color:var(--text-soft,#94a3b8);margin-bottom:10px;">Suggestions for your sign-off — accepting copies text into the fields below; nothing was sent, stamped, or returned.</div>`;
+
+  // Claude's questions for the reviewer, first: the reviewer does not read
+  // the chat, so they are saved on the review (aiReview.reviewerQuestions).
+  const reviewerQs = (Array.isArray(ai.reviewerQuestions) ? ai.reviewerQuestions : []).map(q => String(q || "").trim()).filter(Boolean);
+  if (reviewerQs.length) {
+    h += `<div data-ca="questions" style="margin-bottom:10px;border:1px solid #d4a72c;border-left:4px solid #d4a72c;border-radius:6px;padding:8px 10px;">` +
+      `<div style="font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#d4a72c;margin-bottom:4px;">Questions for the reviewer — answer before this goes back</div>` +
+      `<ol style="margin:0 0 0 18px;padding:0;line-height:1.5;">${reviewerQs.map(q => `<li style="margin:0 0 4px;white-space:pre-wrap;">${esc(q)}</li>`).join("")}</ol></div>`;
+  }
 
   if (!isRFI && ai.markedSelection) {
     const ms = ai.markedSelection;
