@@ -9803,7 +9803,10 @@ function toBytesFromBase64(base64) {
 // every file. A real attachment named like this is rare and is the price.
 // The optional " (2)" is uniquifyNames' rename of a second picture with the
 // same name, which the SharePoint save's recorded names carry.
-const SIGNATURE_IMAGE_NAME_RE = /^(image\d{0,4}|outlook-[a-z0-9]{6,12})( \(\d+\))?\.(png|jpe?g|gif|bmp)$/i;
+// "~WRD0000.jpg" (2026-12-28) is the blank placeholder Word leaves in a reply
+// for a picture it could not load: not a file anyone attached, and neither
+// Outlook nor the mailbox will hand it over, so filing it can only fail.
+const SIGNATURE_IMAGE_NAME_RE = /^(image\d{0,4}|outlook-[a-z0-9]{6,12}|~wrd\d{3,5})( \(\d+\))?\.(png|jpe?g|gif|bmp)$/i;
 function isSignatureImageName(name) {
   return SIGNATURE_IMAGE_NAME_RE.test(String(name || "").trim());
 }
