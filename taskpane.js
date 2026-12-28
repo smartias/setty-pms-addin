@@ -37,6 +37,7 @@ const SUPABASE_URL  = "https://khxmgjilwhdguuepbhne.supabase.co";
 const SUPABASE_ANON = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtoeG1namlsd2hkZ3V1ZXBiaG5lIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzMwNjg2MDYsImV4cCI6MjA4ODY0NDYwNn0.vtHt2eydU2iQ426iYOzLrqpH2WLXdRnicq-3sNfoNq8";
 const PMS_PROJECT_BASE_URL = "https://smartias.github.io/setty-pms/SettyPMS.html#project:";
 const PMS_DASHBOARD_URL = "https://smartias.github.io/setty-pms/SettyPMS.html#dashboard";
+const PMS_ADD_SERVICES_URL = "https://smartias.github.io/setty-pms/SettyPMS.html#pendingcos";
 const SP_SITE      = "setty.sharepoint.com:/sites/NYCProjects:";
 const SP_LIBRARY   = "Project Document Library";
 // ─── STATE ────────────────────────────────────────────────────────────────────
@@ -446,6 +447,10 @@ function setupEventListeners() {
   document.getElementById("openExplorerBtn").onclick = openSelectedProjectExplorer;
   document.getElementById("askClaudeBtn").onclick = askClaudeAboutSelectedProject;
   document.getElementById("openDashboardBtn").onclick = openPmsDashboard;
+  { const b = document.getElementById("addServiceFlagBtn"); if (b) b.onclick = openAddServiceFlagForm;
+    const s = document.getElementById("addServiceFlagSave"); if (s) s.onclick = () => { void saveAddServiceFlag(); };
+    const c = document.getElementById("addServiceFlagCancel"); if (c) c.onclick = () => { _addServiceFlagOpen = false; refreshAddServiceFlagRow(); };
+    const l = document.getElementById("addServiceFlagOpenPms"); if (l) l.onclick = (e) => { e.preventDefault(); openExternalUrl(PMS_ADD_SERVICES_URL); }; }
   { const b = document.getElementById("proposalIntakeBtn"); if (b) b.onclick = openProposalIntakeChat;
     const f = document.getElementById("proposalFileBtn"); if (f) f.onclick = () => { void fileRequestAttachments(selectedProject, emailItem); };
     const l = document.getElementById("proposalIntakeOpenPms"); if (l) l.onclick = (e) => { e.preventDefault(); if (selectedProject) openExternalUrl(PMS_PROJECT_BASE_URL + encodeURIComponent(selectedProject.id)); }; }
@@ -4448,7 +4453,144 @@ function buildProposalIntakeUrl(project, email) {
     "3. Then tell me in a few lines: what the job is, whether a fee is asked for now or only qualifications, what is due and when, and what the documents do not say. Remind me to open the project in the PMS (Proposal section, \"Set up from the request\"), refresh the tab, tick the facts and press Apply.",
   ].join("\n"));
 }
+// ── Flag a possible add service from the open email ────────────────────────
+// Awarded projects only (a pursuit has no contract to add to). Writes ONE line
+// to project.addServiceLeads, the list the PMS Add Services page reads
+// (addServices.js in setty-pms: same fields as its addLead, source "email").
+// A lead is for a person to decide on; it never becomes an add service here.
+// Add services are a DESIGN matter: do not offer this from an RFI or
+// submittal chip.
+const ADD_SERVICE_TITLE_MAX = 160, ADD_SERVICE_NOTE_MAX = 2000;
+let _addServiceFlagOpen = false, _addServiceFlagBusy = false, _addServiceFlagMsg = null; // { key, kind, text }
+
+// "RE: FW: Generator" -> "Generator".
+function addServiceSubject(subject) {
+  let s = String(subject || "").trim();
+  for (let i = 0; i < 6; i++) {
+    const next = s.replace(/^(re|fw|fwd)\s*:\s*/i, "");
+    if (next === s) break;
+    s = next;
+  }
+  return s.slice(0, ADD_SERVICE_TITLE_MAX);
+}
+// The open lead this email already raised on the project, or null.
+function addServiceLeadForEmail(project, messageIds) {
+  const ids = (messageIds || []).filter(Boolean);
+  if (!project || !ids.length) return null;
+  return (Array.isArray(project.addServiceLeads) ? project.addServiceLeads : [])
+    .find(l => l && l.emailId && ids.includes(l.emailId) && (l.status || "open") === "open") || null;
+}
+// What the row shows. awarded = isProjectAwarded(project).
+function addServiceFlagState(project, awarded, hasEmail, messageIds) {
+  if (!project || !awarded || !hasEmail) return { show: false, flagged: null };
+  return { show: true, flagged: addServiceLeadForEmail(project, messageIds) };
+}
+// The lead to store. email: { subject, from, date: "YYYY-MM-DD", id }.
+// ctx: { id, at, by }. Returns { lead } or { error }.
+function addServiceLeadFromEmail(input, email, ctx) {
+  const title = String((input && input.title) || "").trim().slice(0, ADD_SERVICE_TITLE_MAX);
+  if (!title) return { error: "Say in a few words what is being asked for." };
+  const fee = +((input && input.estFee) || 0);
+  const d = String((email && email.date) || "").split("-");
+  const when = d.length === 3 ? d[1] + "/" + d[2] + "/" + d[0] : "";
+  const from = String((email && email.from) || "").trim();
+  return {
+    lead: {
+      id: ctx.id,
+      title,
+      note: String((input && input.note) || "").trim().slice(0, ADD_SERVICE_NOTE_MAX),
+      source: "email",
+      ref: [from, when].filter(Boolean).join(", ").slice(0, 200),
+      estFee: Number.isFinite(fee) && fee > 0 ? fee : 0,
+      status: "open",
+      at: ctx.at,
+      by: ctx.by || "",
+      emailId: String((email && email.id) || ""),
+    },
+  };
+}
+function _addServiceOpenEmail() {
+  const item = (typeof Office !== "undefined" && Office.context && Office.context.mailbox) ? Office.context.mailbox.item : null;
+  // Read mode only: a compose item's subject is an async object, not a string.
+  if (!item || typeof item.subject !== "string") return null;
+  return {
+    subject: item.subject,
+    from: (item.from && (item.from.displayName || item.from.emailAddress)) || "",
+    date: item.dateTimeCreated ? new Date(item.dateTimeCreated).toISOString().slice(0, 10) : "",
+    id: getCurrentMessageRecordId(),
+  };
+}
+function refreshAddServiceFlagRow() {
+  const row = document.getElementById("addServiceFlagRow");
+  if (!row) return;
+  let st = { show: false, flagged: null }, key = "";
+  try {
+    const email = _addServiceOpenEmail();
+    st = addServiceFlagState(selectedProject, !!selectedProject && isProjectAwarded(selectedProject), !!email, getCurrentMessageIdCandidates());
+    key = selectedProject && email ? selectedProject.id + "|" + email.id : "";
+  } catch (e) { console.warn("[add-service-flag] row not refreshed:", e && e.message); }
+  row.style.display = st.show ? "block" : "none";
+  if (!st.show) return;
+  const btn = document.getElementById("addServiceFlagBtn");
+  const form = document.getElementById("addServiceFlagForm");
+  const msgEl = document.getElementById("addServiceFlagMsg");
+  const link = document.getElementById("addServiceFlagOpenPms");
+  const msg = _addServiceFlagMsg && _addServiceFlagMsg.key === key ? _addServiceFlagMsg : null;
+  const open = _addServiceFlagOpen && !st.flagged;
+  btn.style.display = open || st.flagged ? "none" : "block";
+  form.style.display = open ? "block" : "none";
+  document.getElementById("addServiceFlagSave").disabled = _addServiceFlagBusy;
+  const text = st.flagged
+    ? "🚩 Flagged as a possible add service: \"" + st.flagged.title + "\". It is on the project's Add Services list for the project manager to decide."
+    : (msg ? msg.text : "");
+  msgEl.textContent = text;
+  msgEl.style.display = text ? "block" : "none";
+  msgEl.style.color = st.flagged ? "#1f6b33" : (msg && msg.kind === "warn" ? "var(--warn)" : "inherit");
+  link.style.display = st.flagged ? "inline-block" : "none";
+}
+function openAddServiceFlagForm() {
+  const email = _addServiceOpenEmail();
+  if (!selectedProject || !email) return;
+  _addServiceFlagOpen = true;
+  _addServiceFlagMsg = null;
+  document.getElementById("addServiceFlagTitle").value = addServiceSubject(email.subject);
+  document.getElementById("addServiceFlagNote").value = "";
+  document.getElementById("addServiceFlagFee").value = "";
+  refreshAddServiceFlagRow();
+  try { document.getElementById("addServiceFlagTitle").focus(); } catch {}
+}
+async function saveAddServiceFlag() {
+  const email = _addServiceOpenEmail();
+  if (!selectedProject || !email || _addServiceFlagBusy) return;
+  const projectId = selectedProject.id, key = projectId + "|" + email.id;
+  const made = addServiceLeadFromEmail({
+    title: document.getElementById("addServiceFlagTitle").value,
+    note: document.getElementById("addServiceFlagNote").value,
+    estFee: document.getElementById("addServiceFlagFee").value,
+  }, email, { id: uid(), at: new Date().toISOString(), by: (msalAccount && msalAccount.username) || "" });
+  if (made.error) { _addServiceFlagMsg = { key, kind: "warn", text: made.error }; refreshAddServiceFlagRow(); return; }
+  _addServiceFlagBusy = true;
+  refreshAddServiceFlagRow();
+  try {
+    const ids = getCurrentMessageIdCandidates();
+    await applyLocalChangeAndSave(projectId, (p) => {
+      // Someone else flagged this email in the meantime: keep theirs.
+      if (addServiceLeadForEmail(p, ids)) return p;
+      return { ...p, addServiceLeads: [...(Array.isArray(p.addServiceLeads) ? p.addServiceLeads : []), made.lead] };
+    });
+    _addServiceFlagOpen = false;
+    _addServiceFlagMsg = null;
+  } catch (e) {
+    // Not saved: say so and keep the form, so the words are not lost.
+    _addServiceFlagMsg = { key, kind: "warn", text: "Not saved: " + (e && e.message ? e.message : e) };
+  }
+  _addServiceFlagBusy = false;
+  refreshAddServiceFlagRow();
+}
+
 function refreshProposalIntakeRow() {
+  // Drawn at the same moments (project picked, email changed, a save landed).
+  try { refreshAddServiceFlagRow(); } catch (e) { console.warn("[add-service-flag]", e && e.message); }
   const row = document.getElementById("proposalIntakeRow");
   if (!row) return;
   let st = { show: false }, key = "";
