@@ -1929,7 +1929,7 @@ function emailLikelyHasAttachments() {
   if (item.hasAttachments === true) return true;
   if (Array.isArray(item.attachments)) {
     return item.attachments.some(a =>
-      a.attachmentType === Office.MailboxEnums.AttachmentType.File && !a.isInline
+      a.attachmentType === Office.MailboxEnums.AttachmentType.File && !a.isInline && !isWordPlaceholderName(a.name)
     );
   }
   return null;
@@ -1944,7 +1944,7 @@ function emailFileAttachmentCount() {
   if (!item) return null;
   if (Array.isArray(item.attachments)) {
     return item.attachments.filter(a =>
-      a.attachmentType === Office.MailboxEnums.AttachmentType.File && !a.isInline
+      a.attachmentType === Office.MailboxEnums.AttachmentType.File && !a.isInline && !isWordPlaceholderName(a.name)
     ).length;
   }
   return null;
@@ -9693,7 +9693,7 @@ async function uploadEmailAndAttachments(driveId, token, targetPath, itemSnapsho
     const restId = Office.context.mailbox.convertToRestId(item.itemId, Office.MailboxEnums.RestVersion.v2_0);
     const attData = await graphFetch("GET", "/me/messages/" + restId + "/attachments", null, token);
     const fileAtts = (attData?.value || []).filter(att =>
-      att["@odata.type"] === "#microsoft.graph.fileAttachment" &&
+      att["@odata.type"] === "#microsoft.graph.fileAttachment" && !isWordPlaceholderName(att.name) &&
       // Skip small inline images (signature logos, social icons, banners).
       // att.size here is MIME-encoded (~+33%), so 40KB encoded ≈ 30KB raw —
       // comfortably above logo size, below real pasted screenshots/photos.
@@ -9806,6 +9806,12 @@ function toBytesFromBase64(base64) {
 // "~WRD0000.jpg" (2026-12-28) is the blank placeholder Word leaves in a reply
 // for a picture it could not load: not a file anyone attached, and neither
 // Outlook nor the mailbox will hand it over, so filing it can only fail.
+// The placeholder alone, for the saves that upload every real file (the
+// awarded-project save keeps signature pictures; it must not keep this).
+const WORD_PLACEHOLDER_NAME_RE = /^~wrd\d{3,5}( \(\d+\))?\.(png|jpe?g|gif|bmp)$/i;
+function isWordPlaceholderName(name) {
+  return WORD_PLACEHOLDER_NAME_RE.test(String(name || "").trim());
+}
 const SIGNATURE_IMAGE_NAME_RE = /^(image\d{0,4}|outlook-[a-z0-9]{6,12}|~wrd\d{3,5})( \(\d+\))?\.(png|jpe?g|gif|bmp)$/i;
 function isSignatureImageName(name) {
   return SIGNATURE_IMAGE_NAME_RE.test(String(name || "").trim());
@@ -9992,7 +9998,8 @@ async function getOfficeFileAttachments(item) {
       else reject(new Error(res.error?.message || "getAttachmentsAsync failed"));
     });
   }), 10000, Promise.reject(new Error("getAttachmentsAsync did not answer in 10 s")));
-  const fileAtts = atts.filter(att => att.attachmentType === Office.MailboxEnums.AttachmentType.File);
+  // Word's "~WRD0000.jpg" placeholder is not a file anyone attached: never read or saved.
+  const fileAtts = atts.filter(att => att.attachmentType === Office.MailboxEnums.AttachmentType.File && !isWordPlaceholderName(att.name));
   // Fetch attachment bytes with bounded concurrency. This used to be a serial
   // for..await loop — with several attachments (esp. in Outlook on the web,
   // where getAttachmentContentAsync is a network call) the byte fetch was the
