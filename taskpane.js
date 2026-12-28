@@ -1520,7 +1520,7 @@ function openChipAssignPanel(kind, id, force) {
       refreshLoggedArtifactChips();
       return;
     }
-    const subject = `${fresh.number || ""} · ${selectedProject.projectNumber || ""} · ${isRFI ? (fresh.title || "") : (fresh.description || "")}`.trim();
+    const subject = caAssignSubject(isRFI, fresh.number, isRFI ? fresh.title : fresh.description, selectedProject);
     const htmlBody = isRFI
       ? buildRfiAssignmentEmailHtml({ rfi: fresh, project: selectedProject, assignee: recips[0], inFolderUrl: fresh.spFolderUrl })
       : buildSubAssignmentEmailHtml({ sub: fresh, project: selectedProject, assignee: recips[0], inFolderUrl: fresh.spFolderUrl });
@@ -11725,6 +11725,12 @@ function caAssignmentSteps({ kind, item, project, folderUrl, hasAi }) {
     `</ol>` +
     `Not yours, or the date will not work? Tell ${esc(pm) || "the project manager"} today.</div>`;
 }
+// The assignment email's subject, word for word the PMS and Tracker one
+// (caReviewEmail.js, assignEmail): "RFI Assignment: <number> — <title> · <project>".
+// The PMS "pull the reviewer's reply" request finds the email by this subject.
+function caAssignSubject(isRFI, number, title, project) {
+  return (isRFI ? "RFI" : "Submittal") + " Assignment: " + (number || "") + " \u2014 " + (title || "") + " \u00b7 " + ((project && project.name) || "Project");
+}
 // Small grey caption above each block of an email.
 function caEmailCaption(t) { return `<div style="font-size:11px;color:#6B7280;letter-spacing:.6px;text-transform:uppercase;margin-bottom:6px">${t}</div>`; }
 // Questions pasted from Newforma or Procore arrive as one run of text with the
@@ -13094,7 +13100,7 @@ async function doSaveRfi() {
       const assignee = recips[0] || (assignedToStaff.length || subAssigned ? { email: "", name: "" } : null);
       let assignDraft = null;
       if (recips.length) {
-        const subjectLine = `${rfiNumber} · ${freshProject.projectNumber || ""} · ${title}`.trim();
+        const subjectLine = caAssignSubject(true, rfiNumber, title, freshProject);
         const htmlBody = buildRfiAssignmentEmailHtml({
           rfi, project: freshProject, assignee: recips[0], inFolderUrl: inFolderWebUrl || spFolderUrl,
         });
@@ -14168,7 +14174,7 @@ async function doSaveSub() {
       const assignee = recips[0] || (assignedToStaff.length || subAssigned ? { email: "", name: "" } : null);
       let assignDraft = null;
       if (recips.length) {
-        const subjectLine = `${subNumber} · ${freshProject.projectNumber || ""} · ${desc}`.trim();
+        const subjectLine = caAssignSubject(false, subNumber, desc, freshProject);
         const htmlBody = buildSubAssignmentEmailHtml({
           sub, project: freshProject, assignee: recips[0], inFolderUrl: inFolderWebUrl || spFolderUrl,
         });
