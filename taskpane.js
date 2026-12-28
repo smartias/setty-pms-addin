@@ -1576,6 +1576,15 @@ function _applyChipPresenceUiToggles(hasChips) {
     const el = document.querySelector(sel);
     if (el) el.style.display = "none";
   }
+  // The green "Logged to project record" card says nothing the chip does not.
+  // It stays only while it carries "Have Claude read the attachments" (or the
+  // saved read), which is offered nowhere else. Emails with no RFI or
+  // submittal chip keep the card as before.
+  const card = document.getElementById("saveConfirmation");
+  if (card) {
+    const shown = (id) => { const el = card.querySelector(id); return !!el && el.style.display !== "none" && el.style.display !== ""; };
+    if (!shown("#scReadAttachmentsLink") && !shown("#scClaudeReadLink")) card.style.display = "none";
+  }
 }
 // One email often carries several submittals (a transmittal) or RFIs. The chip
 // row hides the "Log as RFI / Submittal" buttons, which used to leave no way to
@@ -1633,27 +1642,38 @@ function refreshLoggedArtifactChips() {
     // "Logged as" for the email the RFI/Sub was originally created from;
     // "Linked to" for emails added via the Link to dropdown after the fact.
     const verb = a.relationship === "linked" ? "Linked to" : a.relationship === "assigned" ? "Assignment for" : "Logged as";
-    const label = `${icon} ${verb} ${a.number}${a.title ? " — " + a.title.slice(0, 40) : ""} on ${dateStr}${statusLabel}${a.aiReview ? " · 🤖 review waiting" : ""}`;
+    const isOpen = a.kind === "rfi"
+      ? RFI_OPEN_STATUSES.has(a.status)
+      : SUB_OPEN_STATUSES.has(a.status);
+    // "review waiting" only means something while the item is still open. Once
+    // it is responded or returned the status is the news, so the chip says
+    // only that.
+    const label = `${icon} ${verb} ${a.number}${a.title ? " — " + a.title.slice(0, 40) : ""} on ${dateStr}${statusLabel}${a.aiReview && isOpen ? " · 🤖 review waiting" : ""}`;
     const safeLabel = label.replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    // An open item has its own "Open in PMS" link below, so its chip opens the
+    // SharePoint folder. A finished item has no row below: its chip opens the
+    // item in the PMS (the folder only when the project has no id yet).
+    const chipUrl = !isOpen && selectedProject.id
+      ? PMS_PROJECT_BASE_URL + encodeURIComponent(selectedProject.id) + ":" + (a.kind === "rfi" ? "rfi" : "submittal") + ":" + encodeURIComponent(a.number || "")
+      : (a.spFolderUrl || "");
     let chipHtml;
-    if (a.spFolderUrl) {
-      const safeUrl = a.spFolderUrl.replace(/"/g, "&quot;");
+    if (chipUrl) {
+      const safeUrl = chipUrl.replace(/"/g, "&quot;");
       chipHtml = `<a href="${safeUrl}" target="_blank" rel="noreferrer" style="display:inline-flex;align-items:center;padding:4px 10px;border-radius:12px;background:${bg};border:1px solid ${border};color:${color};font-size:11px;font-weight:600;text-decoration:none;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;">${safeLabel}</a>`;
     } else {
       chipHtml = `<span style="display:inline-flex;align-items:center;padding:4px 10px;border-radius:12px;background:${bg};border:1px solid ${border};color:${color};font-size:11px;font-weight:600;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;">${safeLabel}</span>`;
     }
     // Action button — only for open artifacts.
     let actionHtml = "";
-    const isOpen = a.kind === "rfi"
-      ? RFI_OPEN_STATUSES.has(a.status)
-      : SUB_OPEN_STATUSES.has(a.status);
     if (isOpen) {
       const action = a.kind === "rfi" ? "log-rfi-response" : "log-sub-review";
       const label  = a.kind === "rfi" ? "📤 Log Response"  : "📤 Log Review";
       const btnColor = a.kind === "rfi" ? "#1e40af" : "#6d28d9";
       const idAttr = a.id.replace(/"/g, "&quot;");
       actionHtml = `<button data-action="${action}" data-id="${idAttr}" style="align-self:flex-start;background:${btnColor};color:white;border:none;border-radius:6px;padding:5px 12px;font-size:11px;font-weight:600;cursor:pointer;margin-left:6px;">${label}</button>` +
-        `<button data-action="claude-ca-review" data-id="${idAttr}" title="Opens your Claude seat prefilled to review this ${a.kind === "rfi" ? "RFI" : "submittal"} and save a suggested ${a.kind === "rfi" ? "response" : "response + stamp"} back to the PMS" style="align-self:flex-start;background:#374151;color:white;border:none;border-radius:6px;padding:5px 12px;font-size:11px;font-weight:600;cursor:pointer;">${a.aiState === "ready" ? "🤖 Re-review" : a.aiState === "reviewing" ? "🤖 Claude is reviewing…" : a.aiState === "stalled" ? "⏳ Claude stalled · re-send" : a.aiState === "notstarted" ? "⏳ Claude hasn't started · re-send" : a.aiState === "waiting" ? "⏳ Waiting for Claude · re-send" : "🤖 Send to Claude"}</button>`;
+        // Once the review is saved the chip says "review waiting" and this button
+        // goes: Re-review is inside Log Response / Log Review, on the review itself.
+        (a.aiState === "ready" ? "" : `<button data-action="claude-ca-review" data-id="${idAttr}" title="Opens your Claude seat prefilled to review this ${a.kind === "rfi" ? "RFI" : "submittal"} and save a suggested ${a.kind === "rfi" ? "response" : "response + stamp"} back to the PMS" style="align-self:flex-start;background:#374151;color:white;border:none;border-radius:6px;padding:5px 12px;font-size:11px;font-weight:600;cursor:pointer;">${a.aiState === "reviewing" ? "🤖 Claude is reviewing…" : a.aiState === "stalled" ? "⏳ Claude stalled · re-send" : a.aiState === "notstarted" ? "⏳ Claude hasn't started · re-send" : a.aiState === "waiting" ? "⏳ Waiting for Claude · re-send" : "🤖 Send to Claude"}</button>`);
     }
     // Open items also get the PMS deep link and the assignment action, so the
     // person who logged the item can hand it to an engineer from Outlook once
