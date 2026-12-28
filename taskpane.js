@@ -1650,10 +1650,10 @@ function refreshLoggedArtifactChips() {
     // only that.
     const label = `${icon} ${verb} ${a.number}${a.title ? " — " + a.title.slice(0, 40) : ""} on ${dateStr}${statusLabel}${a.aiReview && isOpen ? " · 🤖 review waiting" : ""}`;
     const safeLabel = label.replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    // An open item has its own "Open in PMS" link below, so its chip opens the
-    // SharePoint folder. A finished item has no row below: its chip opens the
-    // item in the PMS (the folder only when the project has no id yet).
-    const chipUrl = !isOpen && selectedProject.id
+    // Every chip opens the item in the PMS (the SharePoint folder only when the
+    // project has no id yet). There is no separate "Open in PMS" link below;
+    // the item's folder link is inside Log Response / Log Review.
+    const chipUrl = selectedProject.id
       ? PMS_PROJECT_BASE_URL + encodeURIComponent(selectedProject.id) + ":" + (a.kind === "rfi" ? "rfi" : "submittal") + ":" + encodeURIComponent(a.number || "")
       : (a.spFolderUrl || "");
     let chipHtml;
@@ -1675,15 +1675,12 @@ function refreshLoggedArtifactChips() {
         // goes: Re-review is inside Log Response / Log Review, on the review itself.
         (a.aiState === "ready" ? "" : `<button data-action="claude-ca-review" data-id="${idAttr}" title="Opens your Claude seat prefilled to review this ${a.kind === "rfi" ? "RFI" : "submittal"} and save a suggested ${a.kind === "rfi" ? "response" : "response + stamp"} back to the PMS" style="align-self:flex-start;background:#374151;color:white;border:none;border-radius:6px;padding:5px 12px;font-size:11px;font-weight:600;cursor:pointer;">${a.aiState === "reviewing" ? "🤖 Claude is reviewing…" : a.aiState === "stalled" ? "⏳ Claude stalled · re-send" : a.aiState === "notstarted" ? "⏳ Claude hasn't started · re-send" : a.aiState === "waiting" ? "⏳ Waiting for Claude · re-send" : "🤖 Send to Claude"}</button>`);
     }
-    // Open items also get the PMS deep link and the assignment action, so the
+    // Open items also get the assignment action, so the
     // person who logged the item can hand it to an engineer from Outlook once
     // the Claude review is on it (same policy as the PMS and the Tracker).
     let assignHtml = "";
     if (isOpen) {
       const idAttr = a.id.replace(/"/g, "&quot;");
-      const pmsUrl = selectedProject.id
-        ? PMS_PROJECT_BASE_URL + encodeURIComponent(selectedProject.id) + ":" + (a.kind === "rfi" ? "rfi" : "submittal") + ":" + encodeURIComponent(a.number || "")
-        : "";
       const assignees = (a.assignedTo || []).map(id => (selectedProject.teamMembers || []).find(m => m.id === id)).filter(Boolean);
       const names = assignees.map(m => m.name || m.role || "").filter(Boolean);
       const who = names.length
@@ -1691,7 +1688,6 @@ function refreshLoggedArtifactChips() {
         : "";
       assignHtml =
         `<div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-left:4px;">` +
-          (pmsUrl ? `<a href="${escHtml(pmsUrl)}" target="_blank" rel="noreferrer" style="font-size:11px;font-weight:600;color:var(--primary);text-decoration:none;">Open in PMS →</a>` : "") +
           `<button type="button" data-action="assign-ca" data-kind="${a.kind}" data-id="${idAttr}" title="Pick who answers this ${a.kind === "rfi" ? "RFI" : "submittal"}, save it on the item and open the assignment email in Outlook" style="background:none;color:var(--primary);border:1px solid var(--border-strong);border-radius:6px;padding:4px 10px;font-size:11px;font-weight:600;cursor:pointer;">✉ ${names.length ? "Reassign / email…" : "Assign…"}</button>` +
           who +
           (() => { const st = caAssignEmailState(a);

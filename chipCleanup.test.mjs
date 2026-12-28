@@ -49,5 +49,8 @@ test("a finished item's chip drops review waiting and opens the item in the PMS"
   assert.ok(done.includes('href="https://pms.example/#project:p%201:rfi:144"'), "the chip opens the RFI in the PMS");
   assert.ok(!done.includes("https://sp.example/f"));
   const open = draw([{ kind: "sub", id: "s1", number: "27-1", title: "Pathways", status: "Under Review", aiReview: true, aiState: "ready", spFolderUrl: "https://sp.example/f", assignedTo: [] }]);
-  assert.ok(open.includes("review waiting") && open.includes('href="https://sp.example/f"'), "an open item is as before");
+  assert.ok(open.includes("review waiting"), "an open item still says a review is waiting");
+  assert.ok(open.includes('href="https://pms.example/#project:p%201:submittal:27-1"'), "every chip opens the item in the PMS");
+  assert.ok(!open.includes("Open in PMS") && !open.includes("https://sp.example/f"), "no separate PMS link, no folder link on the chip");
+  assert.ok(open.includes('data-action="assign-ca"'), "the assign button stays");
 });
