@@ -1020,7 +1020,62 @@ function getLoggedEmailArtifactLabels(project) {
   return labels;
 }
 
+// ── An assignment email names its own item ──────────────────────────────────
+// Every "Assign to the team" email (PMS item window, Tracker, this pane)
+// carries an "Open in the PMS" link: ...SettyPMS.html#project:<id>:rfi:<number>
+// (or :submittal:). The reviewer who receives it, and anyone on a reply or a
+// forward that still quotes it, gets the project picked and the item's chip
+// with its buttons, with nothing stored anywhere. Outlook may wrap the link
+// (Safe Links), so the percent-encoded form is read too. The first link in
+// the body wins: in a thread that is the newest message.
+function caLinkFromBody(html) {
+  const text = String(html || "").replace(/&amp;/g, "&").replace(/&#58;/g, ":").replace(/&#35;/g, "#");
+  const dec = v => { let out = String(v || ""); for (let i = 0; i < 2; i++) { try { const d = decodeURIComponent(out); if (d === out) break; out = d; } catch { break; } } return out; };
+  const plain = /SettyPMS\.html#project:([^:"'<>\s&]+):(rfi|submittal):([^"'<>\s&]+)/i.exec(text);
+  const wrapped = /SettyPMS\.html%23project%3A([^"'<>\s&]+)/i.exec(text);
+  let m = null;
+  if (plain && (!wrapped || plain.index < wrapped.index)) m = [plain[1], plain[2], plain[3]];
+  else if (wrapped) { const w = /^([^:]+):(rfi|submittal):(.+)$/i.exec(dec(wrapped[1])); if (w) m = [w[1], w[2], w[3]]; }
+  if (!m) return null;
+  const number = dec(m[2 + 0]).trim();
+  const projectId = dec(m[0]).trim();
+  if (!projectId || !number) return null;
+  return { projectId, kind: m[1].toLowerCase() === "rfi" ? "rfi" : "sub", number };
+}
+function caLinkNumberKey(n) {
+  return String(n == null ? "" : n).trim().toLowerCase();
+}
+let currentCaBodyLink = null;
+let currentCaBodyLinkGen = -1;
+// The link in the open email, read once per email (null when there is none or
+// the body could not be read). Messages only: an appointment has no such link.
+async function readCaBodyLink() {
+  const myGen = itemContextGeneration;
+  if (currentCaBodyLinkGen === myGen) return currentCaBodyLink;
+  let link = null;
+  if (currentItemKind !== "appointment" && emailItem?.body?.getAsync) {
+    const html = await withTimeout(new Promise(resolve => {
+      try {
+        emailItem.body.getAsync(Office.CoercionType.Html, r =>
+          resolve(r.status === Office.AsyncResultStatus.Succeeded ? (r.value || "") : ""));
+      } catch { resolve(""); }
+    }), 6000, "");
+    link = caLinkFromBody(html);
+  }
+  if (myGen !== itemContextGeneration) return null;
+  currentCaBodyLink = link; currentCaBodyLinkGen = myGen;
+  return link;
+}
+// Is `record` the item the open email's link names? (Same project only.)
+function caBodyLinkNames(project, kind, record) {
+  const l = currentCaBodyLinkGen === itemContextGeneration ? currentCaBodyLink : null;
+  return !!(l && project && record && l.kind === kind && (l.projectId === project.id || (project.slug && l.projectId === project.slug))
+    && caLinkNumberKey(l.number) && caLinkNumberKey(l.number) === caLinkNumberKey(record.number));
+}
+
 // Returns RFI/Submittal records related to the currently-open mailbox item.
+// A third relationship, ASSIGNED: the open email is the item's assignment
+// email, or quotes it (caBodyLinkNames above).
 // Two kinds of relationship are detected:
 //   1. SOURCE — the artifact was originally logged FROM this email
 //      (matches via sourceItemId / sourceMessageId)
@@ -1090,7 +1145,8 @@ function getLoggedRfiSubArtifacts(project) {
                      (r?.sourceMessageId && sourceMessageIds.includes(r.sourceMessageId)) ||
                      isSourceViaFuzzy(r?.sourceItemId);
     const isLinked = hasLinkToCurrentEmail(r?.links);
-    if (isSource || isLinked) {
+    const isAssigned = caBodyLinkNames(project, "rfi", r);
+    if (isSource || isLinked || isAssigned) {
       matches.push({
         kind: "rfi",
         id: r.id,
@@ -1099,7 +1155,7 @@ function getLoggedRfiSubArtifacts(project) {
         date: r.createdAt || r.dateReceived || null,
         spFolderUrl: r.spFolderUrl || "",
         status: r.status || "Open",
-        relationship: isSource ? "source" : "linked",
+        relationship: isSource ? "source" : isLinked ? "linked" : "assigned",
         aiReview: !!r.aiReview,
         aiState: caAiState(r).state,
         assignedTo: Array.isArray(r.assignedTo) ? r.assignedTo : [],
@@ -1112,7 +1168,8 @@ function getLoggedRfiSubArtifacts(project) {
                      (s?.sourceMessageId && sourceMessageIds.includes(s.sourceMessageId)) ||
                      isSourceViaFuzzy(s?.sourceItemId);
     const isLinked = hasLinkToCurrentEmail(s?.links);
-    if (isSource || isLinked) {
+    const isAssigned = caBodyLinkNames(project, "sub", s);
+    if (isSource || isLinked || isAssigned) {
       matches.push({
         kind: "sub",
         id: s.id,
@@ -1121,7 +1178,7 @@ function getLoggedRfiSubArtifacts(project) {
         date: s.createdAt || s.dateReceived || null,
         spFolderUrl: s.spFolderUrl || "",
         status: s.status || "Received",
-        relationship: isSource ? "source" : "linked",
+        relationship: isSource ? "source" : isLinked ? "linked" : "assigned",
         aiReview: !!s.aiReview,
         aiState: caAiState(s).state,
         assignedTo: Array.isArray(s.assignedTo) ? s.assignedTo : [],
@@ -1567,7 +1624,7 @@ function refreshLoggedArtifactChips() {
       : "";
     // "Logged as" for the email the RFI/Sub was originally created from;
     // "Linked to" for emails added via the Link to dropdown after the fact.
-    const verb = a.relationship === "linked" ? "Linked to" : "Logged as";
+    const verb = a.relationship === "linked" ? "Linked to" : a.relationship === "assigned" ? "Assignment for" : "Logged as";
     const label = `${icon} ${verb} ${a.number}${a.title ? " — " + a.title.slice(0, 40) : ""} on ${dateStr}${statusLabel}${a.aiReview ? " · 🤖 review waiting" : ""}`;
     const safeLabel = label.replace(/</g, "&lt;").replace(/>/g, "&gt;");
     let chipHtml;
@@ -5874,6 +5931,19 @@ async function restoreProjectSelectionForCurrentEmail() {
         // Fire-and-forget cloud upsert
         void saveSharedConversationProjectTag(sharedKey, projectId);
       }
+    }
+  }
+
+  // The open email's own "Open in the PMS" link (an assignment email, or a
+  // reply that quotes one). Read for every message so the item's chip shows
+  // whichever way the project was found; it picks the project only when
+  // nothing above did.
+  {
+    const link = await readCaBodyLink();
+    if (myGen !== itemContextGeneration) return;
+    if (!projectId && link) {
+      const p = getProjectById(link.projectId) || allProjects.find(x => x.slug && x.slug === link.projectId);
+      if (p) { projectId = p.id; restoredVia = "assignment-link"; }
     }
   }
 
