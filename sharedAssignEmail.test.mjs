@@ -48,3 +48,10 @@ test("taskpane.html loads the shared file from the PMS site", () => {
   assert.match(html, /<script src="https:\/\/smartias\.github\.io\/setty-pms\/caReviewEmail\.js\?v=[^"]+"><\/script>/);
   assert.ok(html.indexOf("caReviewEmail.js") < html.indexOf('<script src="taskpane.js'), "loaded before taskpane.js");
 });
+
+test("the subject line is the PMS one, in all three places the pane makes this email", () => {
+  const caAssignSubject = new Function(fn("caAssignSubject") + "\nreturn caAssignSubject;")();
+  assert.equal(caAssignSubject(false, "260553-143-1", "Identification", { name: "Courthouse", projectNumber: "SAPX1" }), "Submittal Assignment: 260553-143-1 \u2014 Identification \u00b7 Courthouse");
+  assert.equal(caAssignSubject(true, "RFI-12", "Panel", {}), "RFI Assignment: RFI-12 \u2014 Panel \u00b7 Project");
+  assert.equal((src.match(/= caAssignSubject\(/g) || []).length, 3);
+});
