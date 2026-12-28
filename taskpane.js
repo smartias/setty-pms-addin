@@ -1652,7 +1652,7 @@ function refreshLoggedArtifactChips() {
     const safeLabel = label.replace(/</g, "&lt;").replace(/>/g, "&gt;");
     // Every chip opens the item in the PMS (the SharePoint folder only when the
     // project has no id yet). There is no separate "Open in PMS" link below;
-    // the item's folder link is inside Log Response / Log Review.
+    // the item's folder has its own small link beside the chip.
     const chipUrl = selectedProject.id
       ? PMS_PROJECT_BASE_URL + encodeURIComponent(selectedProject.id) + ":" + (a.kind === "rfi" ? "rfi" : "submittal") + ":" + encodeURIComponent(a.number || "")
       : (a.spFolderUrl || "");
@@ -1663,6 +1663,12 @@ function refreshLoggedArtifactChips() {
     } else {
       chipHtml = `<span style="display:inline-flex;align-items:center;padding:4px 10px;border-radius:12px;background:${bg};border:1px solid ${border};color:${color};font-size:11px;font-weight:600;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;">${safeLabel}</span>`;
     }
+    // A small link to the item's SharePoint folder, beside the chip (the chip
+    // itself opens the item in the PMS). Left out when the chip already is the
+    // folder link, or the item has no folder.
+    const folderHtml = a.spFolderUrl && a.spFolderUrl !== chipUrl
+      ? `<a href="${a.spFolderUrl.replace(/"/g, "&quot;")}" target="_blank" rel="noreferrer" title="Open this ${a.kind === "rfi" ? "RFI" : "submittal"}'s SharePoint folder" style="font-size:11px;font-weight:600;color:var(--primary);text-decoration:none;white-space:nowrap;">📁 Folder</a>`
+      : "";
     // Action button — only for open artifacts.
     let actionHtml = "";
     if (isOpen) {
@@ -1697,7 +1703,7 @@ function refreshLoggedArtifactChips() {
         `</div>` +
         `<div data-assign-panel="${idAttr}" style="display:none;flex-basis:100%;min-width:0;"></div>`;
     }
-    return `<div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;">${chipHtml}${actionHtml}${assignHtml}</div>`;
+    return `<div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;">${chipHtml}${folderHtml}${actionHtml}${assignHtml}</div>`;
   });
   container.innerHTML = rowsHtml.join("") +
     logAnotherRowHtml(artifacts, selectedProject.status === "In Construction Administration");

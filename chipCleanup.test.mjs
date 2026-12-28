@@ -47,10 +47,13 @@ test("a finished item's chip drops review waiting and opens the item in the PMS"
   const done = draw([{ kind: "rfi", id: "r1", number: "144", title: "Lighting", status: "Responded", aiReview: true, aiState: "ready", spFolderUrl: "https://sp.example/f", assignedTo: [] }]);
   assert.ok(done.includes("Responded") && !done.includes("review waiting"));
   assert.ok(done.includes('href="https://pms.example/#project:p%201:rfi:144"'), "the chip opens the RFI in the PMS");
-  assert.ok(!done.includes("https://sp.example/f"));
+  assert.ok(done.includes('<a href="https://sp.example/f"') && done.includes("📁 Folder"), "a small folder link sits beside the chip");
   const open = draw([{ kind: "sub", id: "s1", number: "27-1", title: "Pathways", status: "Under Review", aiReview: true, aiState: "ready", spFolderUrl: "https://sp.example/f", assignedTo: [] }]);
   assert.ok(open.includes("review waiting"), "an open item still says a review is waiting");
   assert.ok(open.includes('href="https://pms.example/#project:p%201:submittal:27-1"'), "every chip opens the item in the PMS");
-  assert.ok(!open.includes("Open in PMS") && !open.includes("https://sp.example/f"), "no separate PMS link, no folder link on the chip");
+  assert.ok(!open.includes("Open in PMS"), "no separate PMS link");
+  assert.ok(open.includes('<a href="https://sp.example/f"') && open.includes("📁 Folder"), "the folder link is on open items too");
+  const bare = draw([{ kind: "rfi", id: "r2", number: "9", title: "T", status: "Open", assignedTo: [] }]);
+  assert.ok(!bare.includes("📁 Folder"), "no folder link when the item has no folder");
   assert.ok(open.includes('data-action="assign-ca"'), "the assign button stays");
 });
