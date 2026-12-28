@@ -1642,20 +1642,29 @@ function refreshLoggedArtifactChips() {
     // "Logged as" for the email the RFI/Sub was originally created from;
     // "Linked to" for emails added via the Link to dropdown after the fact.
     const verb = a.relationship === "linked" ? "Linked to" : a.relationship === "assigned" ? "Assignment for" : "Logged as";
-    const label = `${icon} ${verb} ${a.number}${a.title ? " — " + a.title.slice(0, 40) : ""} on ${dateStr}${statusLabel}${a.aiReview ? " · 🤖 review waiting" : ""}`;
+    const isOpen = a.kind === "rfi"
+      ? RFI_OPEN_STATUSES.has(a.status)
+      : SUB_OPEN_STATUSES.has(a.status);
+    // "review waiting" only means something while the item is still open. Once
+    // it is responded or returned the status is the news, so the chip says
+    // only that.
+    const label = `${icon} ${verb} ${a.number}${a.title ? " — " + a.title.slice(0, 40) : ""} on ${dateStr}${statusLabel}${a.aiReview && isOpen ? " · 🤖 review waiting" : ""}`;
     const safeLabel = label.replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    // An open item has its own "Open in PMS" link below, so its chip opens the
+    // SharePoint folder. A finished item has no row below: its chip opens the
+    // item in the PMS (the folder only when the project has no id yet).
+    const chipUrl = !isOpen && selectedProject.id
+      ? PMS_PROJECT_BASE_URL + encodeURIComponent(selectedProject.id) + ":" + (a.kind === "rfi" ? "rfi" : "submittal") + ":" + encodeURIComponent(a.number || "")
+      : (a.spFolderUrl || "");
     let chipHtml;
-    if (a.spFolderUrl) {
-      const safeUrl = a.spFolderUrl.replace(/"/g, "&quot;");
+    if (chipUrl) {
+      const safeUrl = chipUrl.replace(/"/g, "&quot;");
       chipHtml = `<a href="${safeUrl}" target="_blank" rel="noreferrer" style="display:inline-flex;align-items:center;padding:4px 10px;border-radius:12px;background:${bg};border:1px solid ${border};color:${color};font-size:11px;font-weight:600;text-decoration:none;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;">${safeLabel}</a>`;
     } else {
       chipHtml = `<span style="display:inline-flex;align-items:center;padding:4px 10px;border-radius:12px;background:${bg};border:1px solid ${border};color:${color};font-size:11px;font-weight:600;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;">${safeLabel}</span>`;
     }
     // Action button — only for open artifacts.
     let actionHtml = "";
-    const isOpen = a.kind === "rfi"
-      ? RFI_OPEN_STATUSES.has(a.status)
-      : SUB_OPEN_STATUSES.has(a.status);
     if (isOpen) {
       const action = a.kind === "rfi" ? "log-rfi-response" : "log-sub-review";
       const label  = a.kind === "rfi" ? "📤 Log Response"  : "📤 Log Review";

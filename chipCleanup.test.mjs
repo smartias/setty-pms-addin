@@ -30,3 +30,24 @@ test("the logged card is hidden under a chip unless it carries the Claude read l
   assert.equal(run({ "#scReadAttachmentsLink": "none", "#scClaudeReadLink": "inline-flex" }, true), "flex", "kept while it links the saved read");
   assert.equal(run({ "#scReadAttachmentsLink": "none", "#scClaudeReadLink": "none" }, false), "flex", "emails with no chip keep the card");
 });
+
+test("a finished item's chip drops review waiting and opens the item in the PMS", () => {
+  const draw = (items) => {
+    const container = { style: {}, innerHTML: "", querySelectorAll: () => [], addEventListener() {}, onclick: null };
+    const document = { getElementById: id => id === "loggedAsArtifactChips" ? container : null, querySelector: () => null, querySelectorAll: () => [] };
+    try {
+      new Function("document", "selectedProject", "emailItem", "getLoggedRfiSubArtifacts", "refreshOpenActionItemChips", "RFI_OPEN_STATUSES", "SUB_OPEN_STATUSES",
+        "PMS_PROJECT_BASE_URL", "staffFaceHtml", "escHtml", "caAssignEmailState", "isProjectInCA", "currentPhaseIsCA", "console",
+        fn("_applyChipPresenceUiToggles") + fn("logAnotherRowHtml") + fn("refreshLoggedArtifactChips") + "\nrefreshLoggedArtifactChips();")
+        (document, { id: "p 1", teamMembers: [] }, { itemId: "e1" }, () => items, () => {}, new Set(["Open", "Pending Sub Response"]), new Set(["Received", "Under Review"]),
+         "https://pms.example/#project:", () => "", s => String(s), () => ({ state: "none", date: "" }), () => true, () => true, { warn() {} });
+    } catch (e) { if (!container.innerHTML) throw e; }
+    return container.innerHTML;
+  };
+  const done = draw([{ kind: "rfi", id: "r1", number: "144", title: "Lighting", status: "Responded", aiReview: true, aiState: "ready", spFolderUrl: "https://sp.example/f", assignedTo: [] }]);
+  assert.ok(done.includes("Responded") && !done.includes("review waiting"));
+  assert.ok(done.includes('href="https://pms.example/#project:p%201:rfi:144"'), "the chip opens the RFI in the PMS");
+  assert.ok(!done.includes("https://sp.example/f"));
+  const open = draw([{ kind: "sub", id: "s1", number: "27-1", title: "Pathways", status: "Under Review", aiReview: true, aiState: "ready", spFolderUrl: "https://sp.example/f", assignedTo: [] }]);
+  assert.ok(open.includes("review waiting") && open.includes('href="https://sp.example/f"'), "an open item is as before");
+});
