@@ -75,3 +75,23 @@ test("a refused save of the emailed mark is retried, then the person is told", a
   assert.equal(src.split("CA_MARK_NOT_SAVED").length - 1, 3);
   assert.match(src, /could not record that it was made/);
 });
+
+test("making the email moves a Received submittal to Under Review, and nothing else", async () => {
+  const run = async (kind, key, items) => {
+    let out = null;
+    const mark = new Function("selectedProject", "msalAccount", "_caListKey", "applyLocalChangeAndSave", "setTimeout", "console",
+      src.slice(src.indexOf("const CA_MARK_RETRY_MS"), src.indexOf("const CA_MARK_NOT_SAVED")) + "async " + fn("caMarkAssignEmailed") + "\nreturn caMarkAssignEmailed;")
+      ({ id: "p1" }, { name: "Sender" }, () => key, async (_id, change) => { out = change({ [key]: items }); }, () => {}, { warn() {} });
+    await mark(kind, "i1", ["a"]);
+    return out[key];
+  };
+  const subs = await run("sub", "submittals", [{ id: "i1", status: "Received" }, { id: "i2", status: "Received" }]);
+  assert.equal(subs[0].status, "Under Review");
+  assert.deepEqual(subs[0].assignEmailed.to, ["a"]);
+  assert.deepEqual(subs[1], { id: "i2", status: "Received" }, "other items are untouched");
+  for (const status of ["Under Review", "Pending Sub Review", "Returned", "Resubmittal Required", "Void"])
+    assert.equal((await run("sub", "submittals", [{ id: "i1", status }]))[0].status, status);
+  const rfis = await run("rfi", "rfis", [{ id: "i1", status: "Open" }, { id: "i1b", status: "Received" }]);
+  assert.equal(rfis[0].status, "Open", "an RFI stays Open");
+  assert.equal((await run("rfi", "rfis", [{ id: "i1", status: "Received" }]))[0].status, "Received", "never an RFI, whatever its status says");
+});
