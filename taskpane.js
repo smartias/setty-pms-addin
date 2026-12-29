@@ -4520,6 +4520,23 @@ function _addServiceOpenEmail() {
     id: getCurrentMessageRecordId(),
   };
 }
+// "New opportunity from this email" is for a request that is not in the PMS
+// yet, so it is offered only while the open email is not saved to the
+// selected project. The pane knows an email's saved state per project (the
+// project it picked or the person picked); with no project it shows.
+function newOpportunityOffered(project, savedRecord) {
+  return !(project && savedRecord);
+}
+function refreshNewOpportunityBtn() {
+  const btn = document.getElementById("newOpportunityBtn");
+  if (!btn) return;
+  let show = true;
+  try { show = newOpportunityOffered(selectedProject, selectedProject ? findSavedEmailRecord(selectedProject, getCurrentMessageRecordId()) : null); }
+  catch (e) { console.warn("[new-opportunity] button not refreshed:", e && e.message); }
+  btn.style.display = show ? "" : "none";
+  const hr = btn.nextElementSibling;
+  if (hr && hr.tagName === "HR") hr.style.display = show ? "" : "none";
+}
 function refreshAddServiceFlagRow() {
   const row = document.getElementById("addServiceFlagRow");
   if (!row) return;
@@ -4591,6 +4608,7 @@ async function saveAddServiceFlag() {
 function refreshProposalIntakeRow() {
   // Drawn at the same moments (project picked, email changed, a save landed).
   try { refreshAddServiceFlagRow(); } catch (e) { console.warn("[add-service-flag]", e && e.message); }
+  try { refreshNewOpportunityBtn(); } catch (e) { console.warn("[new-opportunity]", e && e.message); }
   const row = document.getElementById("proposalIntakeRow");
   if (!row) return;
   let st = { show: false }, key = "";
