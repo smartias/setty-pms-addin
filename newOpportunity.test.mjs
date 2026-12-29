@@ -83,3 +83,14 @@ test("the flow runs in order and one failed step does not undo the others", () =
   assert.match(body, /itemContextGeneration !== genAtStart \|\| emailItem !== item/, "another email opened meanwhile is not filed");
   assert.ok(src.includes('g("newOppClaudeBtn").onclick = openProposalIntakeChat;'), "Claude opens on a click");
 });
+
+test("New opportunity is offered only while the open email is not saved to the selected project", () => {
+  const src2 = readFileSync(new URL("./taskpane.js", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const at = src2.indexOf("function newOpportunityOffered(");
+  const body = src2.slice(at, src2.indexOf("\n}\n", at) + 3);
+  const newOpportunityOffered = new Function(body + "; return newOpportunityOffered;")();
+  assert.equal(newOpportunityOffered(null, null), true, "no project picked");
+  assert.equal(newOpportunityOffered({ id: "p" }, null), true, "not saved yet");
+  assert.equal(newOpportunityOffered({ id: "p" }, { msgId: "m" }), false, "already saved to the project");
+  assert.ok(src2.includes("try { refreshNewOpportunityBtn(); }"));
+});
