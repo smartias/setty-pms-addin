@@ -59,3 +59,11 @@ test("the page has the row and the pane wires it", () => {
   assert.ok(/applyLocalChangeAndSave\(projectId, \(p\) => \{\s*\/\/[^\n]*\n\s*if \(addServiceLeadForEmail\(p, ids\)\) return p;/.test(src), "the save re-checks the fresh project before adding");
   assert.ok(src.includes("SettyPMS.html#pendingcos"));
 });
+
+test("the flag button sits under More actions, not at the top of the pane", () => {
+  const html = readFileSync(new URL("./taskpane.html", import.meta.url), "utf8");
+  const open = html.indexOf('<details class="more-expander" id="moreActions">');
+  const row = html.indexOf('id="addServiceFlagRow"');
+  assert.ok(open > 0 && row > open && row < html.indexOf("</details>", open));
+  assert.equal(html.split('id="addServiceFlagRow"').length, 2, "one copy");
+});

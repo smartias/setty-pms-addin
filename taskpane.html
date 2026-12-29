@@ -8,7 +8,7 @@
   <meta http-equiv="Pragma" content="no-cache"/>
   <meta http-equiv="Expires" content="0"/>
   <title>Setty PMS</title>
-  <script>window.__appVersion = "2026-12-28-flag-add-service";</script>
+  <script>window.__appVersion = "2026-12-29-add-service-flag-in-more";</script>
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
   <script src="msal-browser-4.30.0.min.js"></script>
   <!-- Which Microsoft sign-in the pane uses: Outlook's own account, or its popup. -->
@@ -1297,30 +1297,6 @@
     <a href="#" id="proposalIntakeOpenPms" style="display:inline-block;margin-top:6px;color:var(--primary);font-weight:700;text-decoration:none;">Open the project in the PMS →</a>
   </div>
 
-  <!-- Possible add service (awarded projects only): the client's request
-       usually arrives as an email, so this is where it is caught on day one.
-       One press puts a line on the project's Add Services list in the PMS
-       (project.addServiceLeads, source "email"). It is a lead for someone to
-       decide on, not an add service, and nothing is sent to anyone. -->
-  <div id="addServiceFlagRow" style="display:none;margin:-4px 0 10px;font-size:12px;line-height:1.45;">
-    <button class="btn" id="addServiceFlagBtn" style="width:100%;background:#fff;border:1px solid var(--primary);color:var(--primary);font-weight:700;">🚩 Flag possible add service</button>
-    <div id="addServiceFlagForm" style="display:none;padding:8px 10px;background:#fffbea;border:1px solid #f1d875;border-radius:4px;">
-      <div style="margin-bottom:6px;">Is this email asking for work outside the design scope? Put it on the project's Add Services list so the project manager decides.</div>
-      <label for="addServiceFlagTitle" style="font-weight:600;display:block;margin-bottom:3px;">What is being asked for</label>
-      <input id="addServiceFlagTitle" type="text" maxlength="160" style="width:100%;box-sizing:border-box;margin-bottom:6px;" />
-      <label for="addServiceFlagNote" style="font-weight:600;display:block;margin-bottom:3px;">Details (optional)</label>
-      <textarea id="addServiceFlagNote" rows="3" maxlength="2000" style="width:100%;box-sizing:border-box;margin-bottom:6px;"></textarea>
-      <label for="addServiceFlagFee" style="font-weight:600;display:block;margin-bottom:3px;">Rough fee (optional)</label>
-      <input id="addServiceFlagFee" type="number" min="0" step="500" placeholder="$" style="width:120px;margin-bottom:8px;" />
-      <div style="display:flex;gap:6px;">
-        <button class="btn btn-primary" id="addServiceFlagSave" style="flex:1;margin-bottom:0;">Add to the list</button>
-        <button class="btn" id="addServiceFlagCancel" style="flex:0 0 auto;margin-bottom:0;">Cancel</button>
-      </div>
-    </div>
-    <div id="addServiceFlagMsg" style="display:none;margin-top:6px;"></div>
-    <a href="#" id="addServiceFlagOpenPms" style="display:none;margin-top:4px;color:var(--primary);font-weight:700;text-decoration:none;">Open Add Services in the PMS →</a>
-  </div>
-
   <!-- SharePoint folder hint — shows when a project is selected but doesn't
        have a folder yet. Lets the user open the project in PMS to set it up
        before trying to file an email with attachments. -->
@@ -1433,6 +1409,31 @@
       <button class="btn btn-teams" id="sendToTeamsBtn">💬 Send to Teams Channel</button>
       <button class="btn btn-secondary" id="newActionItemBtn">✅ New Action Item</button>
       <button class="btn btn-secondary" id="openFollowupsBtn">⏰ Follow-ups</button>
+  <!-- Possible add service (awarded projects only): the client's request
+       usually arrives as an email, so this is where it is caught on day one.
+       Under "More actions" since 2026-12-29: at the top of the pane it showed
+       on every email of an awarded project.
+       One press puts a line on the project's Add Services list in the PMS
+       (project.addServiceLeads, source "email"). It is a lead for someone to
+       decide on, not an add service, and nothing is sent to anyone. -->
+  <div id="addServiceFlagRow" style="display:none;margin:0 0 10px;font-size:12px;line-height:1.45;">
+    <button class="btn btn-secondary" id="addServiceFlagBtn">🚩 Flag possible add service</button>
+    <div id="addServiceFlagForm" style="display:none;padding:8px 10px;background:#fffbea;border:1px solid #f1d875;border-radius:4px;">
+      <div style="margin-bottom:6px;">Is this email asking for work outside the design scope? Put it on the project's Add Services list so the project manager decides.</div>
+      <label for="addServiceFlagTitle" style="font-weight:600;display:block;margin-bottom:3px;">What is being asked for</label>
+      <input id="addServiceFlagTitle" type="text" maxlength="160" style="width:100%;box-sizing:border-box;margin-bottom:6px;" />
+      <label for="addServiceFlagNote" style="font-weight:600;display:block;margin-bottom:3px;">Details (optional)</label>
+      <textarea id="addServiceFlagNote" rows="3" maxlength="2000" style="width:100%;box-sizing:border-box;margin-bottom:6px;"></textarea>
+      <label for="addServiceFlagFee" style="font-weight:600;display:block;margin-bottom:3px;">Rough fee (optional)</label>
+      <input id="addServiceFlagFee" type="number" min="0" step="500" placeholder="$" style="width:120px;margin-bottom:8px;" />
+      <div style="display:flex;gap:6px;">
+        <button class="btn btn-primary" id="addServiceFlagSave" style="flex:1;margin-bottom:0;">Add to the list</button>
+        <button class="btn" id="addServiceFlagCancel" style="flex:0 0 auto;margin-bottom:0;">Cancel</button>
+      </div>
+    </div>
+    <div id="addServiceFlagMsg" style="display:none;margin-top:6px;"></div>
+    <a href="#" id="addServiceFlagOpenPms" style="display:none;margin-top:4px;color:var(--primary);font-weight:700;text-decoration:none;">Open Add Services in the PMS →</a>
+  </div>
       <hr class="divider"/>
       <button class="btn btn-secondary" id="logRfiBtn">🔵 Log as RFI</button>
       <button class="btn btn-secondary" id="logSubBtn">📋 Log as Submittal</button>
@@ -1949,6 +1950,6 @@
   stale JS until the WebView2 cache naturally expires.
 -->
 <datalist id="caCompanyList"></datalist>
-<script src="taskpane.js?v=2026-12-28-flag-add-service"></script>
+<script src="taskpane.js?v=2026-12-29-add-service-flag-in-more"></script>
 </body>
 </html>
