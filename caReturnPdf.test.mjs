@@ -111,3 +111,17 @@ test("a saved PDF is offered in the draft for a day, then not", () => {
   assert.equal(read(), null);
   assert.ok(html.includes('id="returnPdfAttachBtn"'));
 });
+
+test("a sent response or review is recognised by the subject the pane writes", () => {
+  const a = src.indexOf("function sentReturnProjectNumber(");
+  const read = new Function(src.slice(a, src.indexOf("\n}", a) + 2) + "return sentReturnProjectNumber;")();
+  assert.equal(read("RFI-020 Response · SAPX256009.03 · Fwd: Bush Terminal HVAC Upgrades"), "SAPX256009.03");
+  assert.equal(read("221316-009-2 Review · SAPX196006.00 · Pipe"), "SAPX196006.00");
+  assert.equal(read("011 Response · SAPX1.00 ·"), "SAPX1.00");
+  assert.equal(read("[RFI-020] For your input · SAPX256009.03 · Title"), "SAPX256009.03");
+  assert.equal(read("RE: RFI-020 Response · SAPX256009.03 · Title"), "", "replies belong to the conversation sweep");
+  assert.equal(read("Lunch · Friday"), "");
+  // The subjects are still the ones the two buttons write.
+  assert.ok(src.includes("`${rfi.number} Response · ${selectedProject.projectNumber"));
+  assert.ok(src.includes("`${sub.number} Review · ${selectedProject.projectNumber"));
+});
