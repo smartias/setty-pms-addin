@@ -8,7 +8,7 @@
   <meta http-equiv="Pragma" content="no-cache"/>
   <meta http-equiv="Expires" content="0"/>
   <title>Setty PMS</title>
-  <script>window.__appVersion = "2026-12-30-ca-log-project";</script>
+  <script>window.__appVersion = "2026-12-30-return-pdf";</script>
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
   <script src="msal-browser-4.30.0.min.js"></script>
   <!-- Which Microsoft sign-in the pane uses: Outlook's own account, or its popup. -->
@@ -34,6 +34,18 @@
       .then(m => { window.CaIntake = m; window.dispatchEvent(new Event("caintake-ready")); })
       .catch(e => console.warn("[caIntake] not loaded:", e && e.message));
   </script>
+  <!-- The RFI response / submittal return as one PDF. The form and the merge
+       are the PMS page's own files (same origin); caReturnPdf.js is the
+       pane's. If any fails to load, the pane says so and logs the old way. -->
+  <script type="module">
+    import("https://smartias.github.io/setty-pms/portalReturnDoc.js")
+      .then(m => { window.PortalReturnDoc = m; })
+      .catch(e => console.warn("[portalReturnDoc] not loaded:", e && e.message));
+    import("https://smartias.github.io/setty-pms/responsePdf.js")
+      .then(m => { window.ResponsePdf = m; })
+      .catch(e => console.warn("[responsePdf] not loaded:", e && e.message));
+  </script>
+  <script src="caReturnPdf.js?v=2026-12-30-return-pdf"></script>
   <!-- pako: zlib in JS — compresses email HTML bodies before storing in Supabase -->
   <script src="https://cdn.jsdelivr.net/npm/pako@2.1.0/dist/pako.min.js" integrity="sha384-rNlaE5fs9dGIjmxWDALQh/RBAaGRYT5ChrzHo6tRfgrZ36iRFAiquP5g41Jsv+0j" crossorigin="anonymous"></script>
   <!-- docx: generates DOCX cover sheets for RFI Responses and Submittal Reviews
@@ -785,6 +797,13 @@
     .item-links { display: flex; gap: 14px; margin: -4px 0 10px; }
     .item-links a { font-size: 12px; font-weight: 600; color: var(--primary); text-decoration: none; }
     .item-links a:hover { text-decoration: underline; }
+    /* What goes behind the PDF cover page (Log response / Log review) */
+    .pdf-panel { margin: 8px 0; }
+    .pdf-file { display: flex; align-items: flex-start; gap: 6px; font-weight: 400; font-size: 12px; color: var(--text); margin: 4px 0; word-break: break-all; }
+    .pdf-file input { width: auto; flex: none; margin: 2px 0 0; }
+    .pdf-panel input[type="number"] { width: 52px; }
+    .pdf-panel select { width: auto; }
+    .pdf-stamp { font-size: 12px; margin-left: 20px; }
     .project-search-wrapper { position: relative; margin-bottom: 8px; }
     .project-search-wrapper input { margin-bottom: 0; }
     #projectDropdown {
@@ -1807,9 +1826,10 @@
   <input type="text" id="rfiResponseTo" placeholder="name@contractor.com; …"/>
   <label>Cc <span class="hint">(the project's distribution list on prime jobs)</span></label>
   <input type="text" id="rfiResponseCc" placeholder="optional"/>
+  <div id="rfiPdfPanel" class="pdf-panel"></div>
   <div id="rfiResponseStatusMsg" class="status-msg"></div>
   <button class="btn btn-blue" id="submitRfiResponseBtn">Log response</button>
-  <div class="btn-caption">Saves the response, puts the DOCX cover sheet in the RFI's OUT folder, and opens the draft email for you to check and send.</div>
+  <div class="btn-caption">Saves the response, puts it in the RFI's OUT folder, and opens the draft email for you to check and send.</div>
   <button class="btn btn-green" id="rfiAnswerReadyBtn">✓ Answer ready — hand to CA</button>
   <div class="btn-caption">Use this instead when CA issues it. Saves your response and emails the CA group; the status stays open and nothing goes to the contractor.</div>
   <div id="rfiAnswerReadyNote" class="btn-caption" style="color:var(--success);font-weight:600;"></div>
@@ -1845,9 +1865,10 @@
   <input type="text" id="subReviewTo" placeholder="name@contractor.com; …"/>
   <label>Cc <span class="hint">(the project's distribution list on prime jobs)</span></label>
   <input type="text" id="subReviewCc" placeholder="optional"/>
+  <div id="subPdfPanel" class="pdf-panel"></div>
   <div id="subReviewStatusMsg" class="status-msg"></div>
   <button class="btn btn-purple" id="submitSubReviewBtn">Log review</button>
-  <div class="btn-caption">Saves the stamp and comments, puts the DOCX in the submittal's OUT folder, and opens the draft email for you to check and send.</div>
+  <div class="btn-caption">Saves the stamp and comments, puts the return in the submittal's OUT folder, and opens the draft email for you to check and send.</div>
   <button class="btn btn-green" id="subAnswerReadyBtn">✓ Answer ready — hand to CA</button>
   <div class="btn-caption">Use this instead when CA issues it. Saves your stamp and comments and emails the CA group; the status stays open and nothing goes to the contractor.</div>
   <div id="subAnswerReadyNote" class="btn-caption" style="color:var(--success);font-weight:600;"></div>
@@ -1950,6 +1971,6 @@
   stale JS until the WebView2 cache naturally expires.
 -->
 <datalist id="caCompanyList"></datalist>
-<script src="taskpane.js?v=2026-12-30-ca-log-project"></script>
+<script src="taskpane.js?v=2026-12-30-return-pdf"></script>
 </body>
 </html>

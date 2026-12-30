@@ -105,8 +105,9 @@ test("Word's ~WRD placeholder is kept out of the awarded-project save and the at
   for (const n of ["~WRD0000.jpg", "~WRD3314.jpg", "~wrd0001.png", "~WRD0000 (2).jpg"]) assert.ok(re.test(n), n + " is the placeholder");
   // Signature pictures are still uploaded by that save; only the placeholder is dropped.
   for (const n of ["image001.png", "Outlook-hlg1gezs.png", "~WRD0000.docx", "WRD0000.jpg", "Site photo.jpg"]) assert.ok(!re.test(n), n + " is still saved");
-  // Both readers of the email's files (Outlook, then the mailbox fallback) and both counters skip it.
+  // Both readers of the email's files (Outlook, then the mailbox fallback), both counters
+  // and the list of files for a response PDF skip it.
   assert.match(code, /const fileAtts = atts\.filter\(att => att\.attachmentType === Office\.MailboxEnums\.AttachmentType\.File && !isWordPlaceholderName\(att\.name\)\);/);
   assert.match(code, /att\["@odata\.type"\] === "#microsoft\.graph\.fileAttachment" && !isWordPlaceholderName\(att\.name\) &&/);
-  assert.equal(code.split("AttachmentType.File && !a.isInline && !isWordPlaceholderName(a.name)").length - 1, 2);
+  assert.equal(code.split("AttachmentType.File && !a.isInline && !isWordPlaceholderName(a.name)").length - 1, 3);
 });
