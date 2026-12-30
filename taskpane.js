@@ -177,6 +177,7 @@ Office.onReady(async (info) => {
         showView("mainView");
         loadItemContext();
         void checkForPaneUpdate();
+        void logSentReturns();
       }
     );
     loadItemContext();
@@ -2614,6 +2615,7 @@ async function loadProjects() {
   try {
     const state = await _loadProjectsInner();
     setDbStatusBanner(state.ok ? "ok" : "down", state.hasCache);
+    if (state.ok) void logSentReturns();
   } finally {
     clearTimeout(slowTimer);
   }
@@ -5650,24 +5652,7 @@ async function backfillConversationOutbound(project, conversationId) {
         const d = await graphFetch("GET", "/me/messages/" + m.id + "?$select=body", null, token);
         bodyHtml = d?.body?.content || "";
       } catch (e) { console.warn("[backfill] body fetch failed:", e?.message || e); }
-      const from = m.from?.emailAddress || {};
-      records.push({
-        id: uid(), msgId: m.internetMessageId,
-        subject: m.subject || "",
-        from: from.name || "", fromAddress: from.address || "",
-        to: (m.toRecipients || []).map(r => r.emailAddress?.address).filter(Boolean).join(", "),
-        cc: (m.ccRecipients || []).map(r => r.emailAddress?.address).filter(Boolean).join(", "),
-        date: m.sentDateTime || m.receivedDateTime || null,
-        bodyText: bodyHtml ? stripHtmlToText(bodyHtml) : "",
-        bodyHtmlCompressed: bodyHtml ? compressHtmlAddin(bodyHtml) : "",
-        bodyHtmlSize: bodyHtml.length,
-        hasAttachments: !!m.hasAttachments,
-        attachmentNames: m.hasAttachments ? await attachmentNamesForMessageId("/me", m.id, token) : [],
-        spFolderUrl: "", links: [],
-        savedAt: new Date().toISOString(),
-        savedBy: _getCurrentUserEmail() || "",
-        savedToSharePoint: false,
-      });
+      records.push(await sentEmailRecord(m, bodyHtml, token));
     }
     // Same save-lock etiquette as auto-save: wait bounded, never race a user
     // save on the version counter. On timeout, drop the guard so a later open
@@ -5701,6 +5686,90 @@ async function backfillConversationOutbound(project, conversationId) {
     console.warn("[backfill] failed:", e?.message || e);
   }
 }
+// The project_emails record for one of the user's own sent messages.
+async function sentEmailRecord(m, bodyHtml, token) {
+  const from = m.from?.emailAddress || {};
+  return {
+    id: uid(), msgId: m.internetMessageId,
+    subject: m.subject || "",
+    from: from.name || "", fromAddress: from.address || "",
+    to: (m.toRecipients || []).map(r => r.emailAddress?.address).filter(Boolean).join(", "),
+    cc: (m.ccRecipients || []).map(r => r.emailAddress?.address).filter(Boolean).join(", "),
+    date: m.sentDateTime || m.receivedDateTime || null,
+    bodyText: bodyHtml ? stripHtmlToText(bodyHtml) : "",
+    bodyHtmlCompressed: bodyHtml ? compressHtmlAddin(bodyHtml) : "",
+    bodyHtmlSize: bodyHtml.length,
+    hasAttachments: !!m.hasAttachments,
+    attachmentNames: m.hasAttachments ? await attachmentNamesForMessageId("/me", m.id, token) : [],
+    spFolderUrl: "", links: [],
+    savedAt: new Date().toISOString(),
+    savedBy: _getCurrentUserEmail() || "",
+    savedToSharePoint: false,
+  };
+}
+
+// ── SENT RFI RESPONSES / SUBMITTAL REVIEWS ───────────────────────────────────
+// The draft "Log response" opens is a NEW email, so the conversation sweep
+// above never reaches it once it is sent. The pane cannot see Send either. So
+// when it loads, and as the user moves between emails, it looks through the
+// last week of Sent Items for the subjects it writes itself and files any that
+// are not on their project yet.
+const SENT_RETURN_DAYS = 7;
+const SENT_RETURN_EVERY_MS = 60 * 1000;
+const SENT_RETURN_DONE_KEY = "pmsSentReturnsLogged"; // so a row someone deletes is not filed again
+let _sentReturnsAt = 0;
+
+// The project number in a subject this pane wrote, or "".
+function sentReturnProjectNumber(subject) {
+  const m = /^(?:\[[^\]]+\] For your input|[^·\[\]:]+ (?:Response|Review)) · ([^·]+?)(?: ·|$)/.exec(String(subject || "").trim());
+  return m ? m[1].trim() : "";
+}
+
+async function logSentReturns() {
+  if (!msalAccount || !allProjects.length || Date.now() - _sentReturnsAt < SENT_RETURN_EVERY_MS) return;
+  _sentReturnsAt = Date.now();
+  try {
+    let done = [];
+    try { done = JSON.parse(localStorage.getItem(SENT_RETURN_DONE_KEY) || "[]"); } catch { /* start empty */ }
+    const token = await getToken();
+    const since = new Date(Date.now() - SENT_RETURN_DAYS * 24 * 3600 * 1000).toISOString();
+    let path = "/me/mailFolders/sentitems/messages?$filter=" + encodeURIComponent("sentDateTime ge " + since) +
+      "&$orderby=" + encodeURIComponent("sentDateTime desc") +
+      "&$top=100&$select=id,internetMessageId,conversationId,subject,from,toRecipients,ccRecipients,sentDateTime,hasAttachments";
+    const logged = [];
+    for (let page = 0; path && page < 5; page++) {
+      const data = await graphFetch("GET", path, null, token);
+      for (const m of data?.value || []) {
+        const number = sentReturnProjectNumber(m.subject).toLowerCase();
+        if (!number || !m.internetMessageId || done.includes(m.internetMessageId)) continue;
+        const project = allProjects.find(p => String(p.projectNumber || "").trim().toLowerCase() === number);
+        if (!project) continue;
+        await ensureProjectEmailMeta(project.id);
+        if (!findSavedEmailRecord(project, m.internetMessageId)) {
+          let bodyHtml = "";
+          try { bodyHtml = (await graphFetch("GET", "/me/messages/" + m.id + "?$select=body", null, token))?.body?.content || ""; }
+          catch (e) { console.warn("[sent-returns] body fetch failed:", e?.message || e); }
+          const record = await sentEmailRecord(m, bodyHtml, token);
+          // Never race a user's save; the next look picks it up.
+          if (saveInFlight) { _sentReturnsAt = 0; return; }
+          _takeSaveLock("logging your sent response");
+          try { await saveProjectEmailRow(project.id, record, false, m.conversationId); }
+          finally { _releaseSaveLock(); }
+          logged.push('"' + m.subject.split(" · ")[0] + '" to ' + (project.name || project.projectNumber));
+        }
+        done.push(m.internetMessageId);
+        try { localStorage.setItem(SENT_RETURN_DONE_KEY, JSON.stringify(done.slice(-200))); } catch { /* looked up again next time */ }
+      }
+      path = String(data?.["@odata.nextLink"] || "").replace("https://graph.microsoft.com/v1.0", "");
+    }
+    if (logged.length) setStatus("actionStatus", "success", "✓ Logged your sent " + logged.join(", ") + ".");
+  } catch (e) {
+    _sentReturnsAt = 0;
+    console.warn("[sent-returns] failed:", e?.message || e);
+    window.settyReportError?.(e, "logging a sent RFI response or submittal review");
+  }
+}
+
 // Refreshes the "Calendar event detected" / "Already logged" status message.
 // Must be called AFTER selectedProject and currentItemICalUId are both resolved.
 function refreshCalendarStatus() {
