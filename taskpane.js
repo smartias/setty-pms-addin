@@ -12746,7 +12746,7 @@ async function buildSubReviewDocx({ sub, project, comments, stamp, dateReturned,
 // so callers can surface "draft couldn't be opened — open Outlook and forward
 // manually" rather than silently failing.
 // toEmail/toName (one person) or toList [{email,name}] (several); ccList optional.
-function openComposeDraft({ toEmail, toName, toList, ccList, subject, htmlBody }) {
+function openComposeDraft({ toEmail, toName, toList, ccList, subject, htmlBody, attachments }) {
   try {
     if (!Office?.context?.mailbox?.displayNewMessageForm) return false;
     const rec = r => ({ displayName: r.name || r.email, emailAddress: r.email });
@@ -12755,6 +12755,7 @@ function openComposeDraft({ toEmail, toName, toList, ccList, subject, htmlBody }
     const ccRecipients = (ccList || []).filter(r => r && r.email).map(rec);
     const form = { toRecipients, subject: subject || "", htmlBody: htmlBody || "" };
     if (ccRecipients.length) form.ccRecipients = ccRecipients;
+    if (attachments && attachments.length) form.attachments = attachments;
     Office.context.mailbox.displayNewMessageForm(form);
     return true;
   } catch (e) {
@@ -13878,6 +13879,7 @@ function openRfiResponseView(rfiId) {
   // prime jobs. Editable.
   fillResponseRecipients("rfi", rfi, selectedProject);
   renderCaAnswerReadyNote("rfi", rfi);
+  openCaPdfPanel("rfi", rfi);
   { const sel = document.getElementById("rfiPendingSub");
     const subs = (selectedProject?.subconsultants || []).filter(s => s && s.id);
     sel.innerHTML = '<option value="">— choose —</option>' + subs.map(s => `<option value="${escHtml(s.id)}">${escHtml(s.firm || s.name || "")}${s.contact ? " · " + escHtml(s.contact) : ""}</option>`).join("");
@@ -13896,7 +13898,214 @@ function openRfiResponseView(rfiId) {
   showView("rfiResponseView");
 }
 
-// Submit the response: generate the DOCX, upload it to the RFI's /OUT folder,
+// ── LOG RESPONSE / LOG REVIEW AS ONE PDF ─────────────────────────────────────
+// The rules are in caReturnPdf.js; this is the pane's side of it: the panel
+// where the person ticks what goes behind the cover page, and the Office and
+// Graph calls that fetch those files. kind "rfi" | "sub".
+const _caPdf = { rfi: null, sub: null };
+const CA_PDF_EL = { rfi: "rfiPdfPanel", sub: "subPdfPanel" };
+
+// Why a PDF cannot be made here, or "" when it can.
+function caPdfUnavailable(project) {
+  if (!window.CaReturnPdf || !window.PortalReturnDoc || !window.ResponsePdf) return "Part of the pane did not load, so no PDF can be made. Close the pane and open it again.";
+  if (!project?.projectFolderUrl) return "This project has no SharePoint folder, so no PDF can be made. Create the folder in the PMS first.";
+  return "";
+}
+
+// The files attached to the email that is open now, read only when ticked. The
+// item is captured, so a later click on another email cannot swap the file.
+function caPdfEmailFiles() {
+  const item = emailItem;
+  if (!item || isComposeMode() || !Array.isArray(item.attachments)) return [];
+  return item.attachments
+    .filter(a => a.attachmentType === Office.MailboxEnums.AttachmentType.File && !a.isInline && !isWordPlaceholderName(a.name))
+    .map(a => ({
+      key: "mail:" + a.id, name: a.name, size: a.size, where: "This email",
+      bytes: () => new Promise((resolve, reject) => {
+        if (!item.getAttachmentContentAsync) { reject(new Error("This Outlook cannot read attachments. Save " + a.name + " and add it from your computer.")); return; }
+        item.getAttachmentContentAsync(a.id, res => {
+          if (res.status !== Office.AsyncResultStatus.Succeeded || res.value.format !== Office.MailboxEnums.AttachmentContentFormat.Base64) {
+            reject(new Error("Outlook could not read " + a.name + ". Open the email it is attached to and try again."));
+            return;
+          }
+          resolve(toBytesFromBase64(res.value.content));
+        });
+      }),
+    }));
+}
+
+// The files in the item's SharePoint folder and one level of subfolders (IN and
+// the dated folders inside it, two levels).
+async function caPdfSpFiles(project, record) {
+  if (!record?.spFolderUrl) return [];
+  const { driveId, libraryUrl } = await resolveSpIdsFor(project);
+  const root = spDrivePath(record.spFolderUrl, libraryUrl);
+  if (!root) return [];
+  const found = [];
+  const walk = async (path, label, depth) => {
+    const data = await graphFetch("GET", "/drives/" + driveId + "/root:/" + encodeDrivePath(path) + ":/children?$select=id,name,size,file,folder&$top=200");
+    for (const k of data?.value || []) {
+      if (k.file) found.push({
+        key: "sp:" + k.id, name: k.name, size: k.size, where: label,
+        bytes: async () => {
+          const res = await fetch("https://graph.microsoft.com/v1.0/drives/" + driveId + "/items/" + k.id + "/content", { headers: { Authorization: "Bearer " + await getToken() } });
+          if (!res.ok) throw new Error(k.name + " could not be opened from SharePoint (" + res.status + ").");
+          return new Uint8Array(await res.arrayBuffer());
+        },
+      });
+      else if (k.folder && depth < 2 && found.length < 60) await walk(path + "/" + k.name, label + " / " + k.name, depth + 1);
+    }
+  };
+  await walk(root, "SharePoint", 0);
+  return found;
+}
+
+function caPdfStampKey() { return "pmsReviewStamp:" + (selectedProject?.id || ""); }
+// Shared with the PMS page (same web origin): one remembered place per project.
+function caPdfStampSaved() {
+  try {
+    const v = JSON.parse(localStorage.getItem(caPdfStampKey()) || "null");
+    if (v && typeof v === "object") return { on: v.on !== false, page: Math.max(1, Math.floor(Number(v.page) || 2)), place: String(v.place || "lower-right") };
+  } catch { /* start from the default */ }
+  return { on: true, page: 2, place: "lower-right" };
+}
+
+function openCaPdfPanel(kind, record) {
+  const el = document.getElementById(CA_PDF_EL[kind]);
+  if (!el) return;
+  const project = selectedProject;
+  const why = caPdfUnavailable(project);
+  const st = { id: record.id, on: !why, files: caPdfEmailFiles(), picked: [], loading: !why, note: why, stamp: caPdfStampSaved() };
+  _caPdf[kind] = st;
+  renderCaPdfPanel(kind);
+  if (why) return;
+  caPdfSpFiles(project, record)
+    .then(list => { st.files = window.CaReturnPdf.choices(st.files, list, window.ResponsePdf.isOwnReturnName); })
+    .catch(e => { st.note = "Could not list the SharePoint folder: " + humanizeError(e); })
+    .finally(() => { st.loading = false; if (_caPdf[kind] === st) renderCaPdfPanel(kind); });
+}
+
+function renderCaPdfPanel(kind) {
+  const el = document.getElementById(CA_PDF_EL[kind]);
+  const st = _caPdf[kind];
+  if (!el || !st) return;
+  const usable = !caPdfUnavailable(selectedProject);
+  const rows = st.files.map((f, i) => {
+    const at = st.picked.indexOf(f.key);
+    const ok = !!(window.CaReturnPdf && window.CaReturnPdf.fileKind(f.name));
+    return `<label class="pdf-file"><input type="checkbox" data-i="${i}"${at >= 0 ? " checked" : ""}${ok ? "" : " disabled"}>
+      <b>${at >= 0 ? at + 1 : ""}</b><span>${escHtml(f.name)} <span class="hint">${escHtml(f.where)}${ok ? "" : " · not a PDF or Word file"}</span></span></label>`;
+  }).join("");
+  const stamp = kind === "sub" && st.picked.length ? `
+    <label class="pdf-file"><input type="checkbox" data-stamp="on"${st.stamp.on ? " checked" : ""}><span>Add the Setty review stamp</span></label>
+    ${st.stamp.on ? `<div class="pdf-stamp">on page <input type="number" min="1" data-stamp="page" value="${st.stamp.page}"> behind the cover,
+      <select data-stamp="place">${(window.ResponsePdf?.STAMP_PLACES || []).map(p => `<option value="${p}"${p === st.stamp.place ? " selected" : ""}>${escHtml(window.ResponsePdf.STAMP_PLACE_LABELS[p])}</option>`).join("")}</select></div>` : ""}` : "";
+  el.innerHTML = `
+    <label class="pdf-file"><input type="checkbox" data-pdf="on"${st.on ? " checked" : ""}${usable ? "" : " disabled"}><span><b>Make one PDF and attach it to the draft</b></span></label>
+    ${st.on ? `
+      <div class="btn-caption">Setty's form is the cover page. Tick what goes behind it, in the order you want.</div>
+      ${rows || (st.loading ? "" : `<div class="btn-caption">No files on this email or in the item's SharePoint folder.</div>`)}
+      ${st.loading ? `<div class="btn-caption">⏳ Looking in SharePoint…</div>` : ""}
+      <div class="btn-caption">From your computer: <input type="file" data-local="1" accept=".pdf,.doc,.docx" multiple></div>
+      ${stamp}` : ""}
+    ${st.note ? `<div class="btn-caption">${escHtml(st.note)}</div>` : ""}`;
+  el.onchange = ev => {
+    const t = ev.target;
+    if (t.dataset.pdf) st.on = t.checked;
+    else if (t.dataset.local) {
+      for (const file of t.files || []) {
+        const key = "local:" + file.name + ":" + file.size;
+        if (st.files.some(f => f.key === key)) continue;
+        st.files.push({ key, name: file.name, size: file.size, where: "Your computer", bytes: async () => new Uint8Array(await file.arrayBuffer()) });
+        if (window.CaReturnPdf.fileKind(file.name)) st.picked.push(key);
+      }
+    } else if (t.dataset.stamp) {
+      if (t.dataset.stamp === "on") st.stamp.on = t.checked;
+      else if (t.dataset.stamp === "page") st.stamp.page = Math.max(1, Math.floor(Number(t.value) || 1));
+      else st.stamp.place = t.value;
+      try { localStorage.setItem(caPdfStampKey(), JSON.stringify(st.stamp)); } catch { /* not remembered */ }
+    } else if (t.dataset.i !== undefined) {
+      const key = st.files[Number(t.dataset.i)].key;
+      st.picked = st.picked.filter(k => k !== key).concat(t.checked ? [key] : []);
+    }
+    renderCaPdfPanel(kind);
+  };
+}
+
+let _caPdfLibPromise = null;
+function caPdfLib() {
+  if (window.PDFLib?.PDFDocument) return Promise.resolve(window.PDFLib);
+  if (!_caPdfLibPromise) {
+    _caPdfLibPromise = new Promise((resolve, reject) => {
+      const el = document.createElement("script");
+      el.src = window.ResponsePdf.PDF_LIB_URL; el.integrity = window.ResponsePdf.PDF_LIB_INTEGRITY; el.crossOrigin = "anonymous";
+      el.onload = () => window.PDFLib?.PDFDocument ? resolve(window.PDFLib) : reject(new Error("The PDF library loaded but did not start."));
+      el.onerror = () => { _caPdfLibPromise = null; el.remove(); reject(new Error("The PDF library could not be downloaded. Try again.")); };
+      document.head.appendChild(el);
+    });
+  }
+  return _caPdfLibPromise;
+}
+
+let _caLogo = null;
+async function caPdfLogo() {
+  if (_caLogo) return _caLogo;
+  try {
+    const res = await fetch("https://smartias.github.io/setty-pms/setty-logo.png");
+    if (res.ok) _caLogo = new Uint8Array(await res.arrayBuffer());
+  } catch { /* the form prints the name in red instead */ }
+  return _caLogo;
+}
+
+// What this press of the button makes: null = no PDF (the box is unticked, or
+// the question is going to a sub), else the picks and the stamp.
+function caPdfChoice(kind, id, forSub) {
+  const st = _caPdf[kind];
+  if (!st || st.id !== id || !st.on || forSub) return null;
+  const picks = st.picked.map(k => st.files.find(f => f.key === k)).filter(Boolean)
+    .map(f => ({ name: f.name, kind: window.CaReturnPdf.fileKind(f.name), bytes: f.bytes }));
+  return { picks, stamp: kind === "sub" && st.stamp.on && picks.length ? { page: st.stamp.page, place: st.stamp.place } : null };
+}
+
+async function caBuildReturnPdf(kind, item, project, date, choice, driveId, outPath, statusId) {
+  const staff = await ensureStaffDirectory();
+  const made = await window.CaReturnPdf.build({
+    D: window.PortalReturnDoc, R: window.ResponsePdf, pdfLib: caPdfLib, logo: caPdfLogo,
+    fetch: (url, init) => fetchWithRetry(url, init, { label: "graph return pdf", timeoutMs: 300000 }),
+    getToken, encodePath: encodeDrivePath,
+    status: msg => setStatus(statusId, "info", "⏳ " + msg),
+    report: (e, what) => window.settyReportError?.(e, what),
+  }, {
+    type: kind === "rfi" ? "rfi" : "submittal", item, project, date, me: myStaffIdentity(), staff,
+    driveId, outPath, picks: choice.picks, stamp: choice.stamp,
+  });
+  // Outlook fetches the attachment itself, from SharePoint's short-lived link.
+  if (made.size <= window.CaReturnPdf.ATTACH_MAX_BYTES) {
+    try {
+      const meta = await graphFetch("GET", "/drives/" + driveId + "/items/" + made.itemId + "?$select=id,@microsoft.graph.downloadUrl");
+      made.downloadUrl = meta?.["@microsoft.graph.downloadUrl"] || "";
+    } catch (e) { console.warn("[return-pdf] no download link:", e.message); }
+  }
+  return made;
+}
+
+// The draft, with the PDF on it when there is one. If Outlook refuses the
+// attachment the draft still opens, and the status line says to attach it.
+function caOpenReturnDraft(draft, pdf) {
+  if (pdf?.downloadUrl && openComposeDraft({ ...draft, attachments: [{ type: "file", name: pdf.fileName, url: pdf.downloadUrl }] })) {
+    return { opened: true, attached: true };
+  }
+  return { opened: openComposeDraft(draft), attached: false };
+}
+
+function caPdfDoneText(pdf, draft) {
+  return " · " + pdf.fileName + " saved in /OUT" +
+    (pdf.attached.length ? " with " + pdf.attached.length + " file" + (pdf.attached.length === 1 ? "" : "s") + " behind the cover" : " (cover page only)") +
+    (draft.attached ? " · ✉️ Draft opened: check the PDF is attached and opens before you send"
+      : " · ⚠ The PDF is NOT attached to the draft: attach it from the OUT folder before you send");
+}
+
+// Submit the response: make the PDF (or the DOCX cover sheet), upload it to the RFI's /OUT folder,
 // update the project record, and open a prefilled email back to the RFI sender.
 // Status flips to whatever the user picked (default "Responded").
 async function submitRfiResponse() {
@@ -13924,6 +14133,7 @@ async function submitRfiResponse() {
   const toList = parseEmailList(document.getElementById("rfiResponseTo")?.value).map(e => ({ email: e, name: "" }));
   const ccList = parseEmailList(document.getElementById("rfiResponseCc")?.value).map(e => ({ email: e, name: "" }));
   const submitBtn = document.getElementById("submitRfiResponseBtn");
+  const pdfChoice = caPdfChoice("rfi", rfi.id, !!pendingSubId);
   if (submitBtn) submitBtn.disabled = true;
   // Queue intent, heartbeat, audit row and error handling come from
   // withFilingScaffold. This isn't tied to the open email, so the audit row is
@@ -13936,7 +14146,7 @@ async function submitRfiResponse() {
     emailSubject:  `${rfi.number} Response`,
   }, async () => {
     // 1. Build the DOCX cover sheet
-    const docxBlob = await buildRfiResponseDocx({
+    const docxBlob = pdfChoice ? null : await buildRfiResponseDocx({
       rfi, project: selectedProject, response: responseText, dateResponded, status: newStatus,
     });
 
@@ -13947,6 +14157,7 @@ async function submitRfiResponse() {
     let docxUploaded = true; // false when the cover sheet PUT to /OUT failed
     let outFolderError = "";  // why the OUT folder could not be made, if so
     let inFolderWebUrl = "";
+    let pdf = null;
     if (selectedProject?.projectFolderUrl) {
       const token = await getToken();
       const { driveId, libraryUrl: spLibUrl } = await resolveSpIdsFor(selectedProject);
@@ -13969,19 +14180,26 @@ async function submitRfiResponse() {
         // is the honest signal.
         const inPath = rfiRootPath + "/IN";
 
-        // Upload the DOCX to OUT via the verified attachment path so it gets the
-        // same integrity guarantees as everything else.
-        const safeName = `${(rfi.number || "RFI").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-")}_Response.docx`;
-        const bytes = new Uint8Array(await docxBlob.arrayBuffer());
-        docxUploaded = !!(await uploadAttachmentToSharePoint(
-          driveId, token, outPath, safeName,
-          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-          bytes
-        ));
+        if (pdfChoice) {
+          pdf = await caBuildReturnPdf("rfi", { ...rfi, response: responseText }, selectedProject, dateResponded, pdfChoice, driveId, outPath, "rfiResponseStatusMsg");
+        } else {
+          // Upload the DOCX to OUT via the verified attachment path so it gets the
+          // same integrity guarantees as everything else.
+          const safeName = `${(rfi.number || "RFI").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-")}_Response.docx`;
+          const bytes = new Uint8Array(await docxBlob.arrayBuffer());
+          docxUploaded = !!(await uploadAttachmentToSharePoint(
+            driveId, token, outPath, safeName,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            bytes
+          ));
+        }
 
         outFolderWebUrl = spLibUrl + "/" + outPath.split("/").map(encodeURIComponent).join("/");
         inFolderWebUrl  = spLibUrl + "/" + inPath.split("/").map(encodeURIComponent).join("/");
       } catch (e) {
+        // Nothing is recorded yet. A return that was to carry files must not
+        // be logged and drafted without them.
+        if (pdfChoice) throw new Error("No PDF was made and nothing was logged. " + humanizeError(e) + " Try again, or untick \"Make one PDF\" to log without it.");
         console.warn("[out-folder] not filed:", e.message);
         outFolderError = humanizeError(e);
         docxUploaded = false;
@@ -14001,6 +14219,7 @@ async function submitRfiResponse() {
         // responded date (it is set when the answer is actually issued).
         ...(newStatus === "Pending Sub Response" ? {} : { dateResponded }),
         status: newStatus,
+        ...(pdf ? { responseDoc: { at: new Date().toISOString(), by: myStaffIdentity().name, fileName: pdf.fileName, fileUrl: pdf.fileUrl, attached: pdf.attached, ...(pdf.stampedOn ? { stampPage: pdf.stampedOn } : {}) } } : {}),
         ...routing,
         // Issued (or closed): the hand-off to CA is done. JSON drops the key.
         ...(RFI_OPEN_STATUSES.has(newStatus) ? {} : { answerReady: undefined }),
@@ -14015,7 +14234,7 @@ async function submitRfiResponse() {
     // can verify the docx is there.
     const filingOutcome = {
       sp_folder_url: outFolderWebUrl || null,
-      files:         docxUploaded ? [{ name: `${rfi.number}_Response.docx`, verified: true, distributionKind: "save-sp" }] : [],
+      files:         docxUploaded ? [{ name: pdf ? pdf.fileName : `${rfi.number}_Response.docx`, verified: true, distributionKind: "save-sp" }] : [],
       status:        outFolderWebUrl && docxUploaded ? "success" : "partial",
       error:         !outFolderWebUrl ? (outFolderError || "RFI response logged without SharePoint upload") : (docxUploaded ? null : "Cover sheet DOCX did not upload to OUT"),
     };
@@ -14025,14 +14244,14 @@ async function submitRfiResponse() {
     const subjectLine = pendingSubId
       ? `[${rfi.number}] For your input · ${selectedProject.projectNumber || ""} · ${rfi.title || ""}`.trim()
       : `${rfi.number} Response · ${selectedProject.projectNumber || ""} · ${rfi.title || ""}`.trim();
-    const htmlBody = _buildRfiResponseEmailHtml({ rfi, project: selectedProject, response: responseText, dateResponded, outFolderUrl: outFolderWebUrl, inFolderUrl: inFolderWebUrl, status: newStatus })
-    const draftOpened = openComposeDraft({ toList, ccList, subject: subjectLine, htmlBody });
+    const htmlBody = _buildRfiResponseEmailHtml({ rfi, project: selectedProject, response: responseText, dateResponded, outFolderUrl: pdf ? "" : outFolderWebUrl, inFolderUrl: pdf ? "" : inFolderWebUrl, status: newStatus })
+    const draft = caOpenReturnDraft({ toList, ccList, subject: subjectLine, htmlBody }, pdf);
 
     setStatus("rfiResponseStatusMsg", "success",
       `✓ ${rfi.number} response logged (status: ${newStatus})` +
-      (outFolderWebUrl ? (docxUploaded ? " · DOCX in /OUT" : " · ⚠ DOCX did not upload") : "") +
+      (pdf ? caPdfDoneText(pdf, draft) : outFolderWebUrl ? (docxUploaded ? " · DOCX in /OUT" : " · ⚠ DOCX did not upload") : "") +
       (outFolderError ? " · ⚠ Not filed to SharePoint: " + outFolderError : "") +
-      (draftOpened ? " · ✉️ Draft opened" : ""));
+      (!pdf && draft.opened ? " · ✉️ Draft opened" : ""));
 
     // Refresh the main view's chip so it reflects the new status (Responded).
     // Slight delay so the success message is visible before nav.
@@ -14042,8 +14261,9 @@ async function submitRfiResponse() {
       showView("mainView");
       // This view is about to disappear, so a failed cover sheet is repeated
       // on the main view where it stays.
+      if (pdf && !draft.attached) setStatus("actionStatus", "error", "⚠ " + rfi.number + " response is logged and " + pdf.fileName + " is in the OUT folder, but it is NOT attached to the draft. Attach it before you send.");
       if (outFolderWebUrl && !docxUploaded) setStatus("actionStatus", "error", "⚠ " + rfi.number + " response is logged, but the cover sheet did not upload to the OUT folder. The draft email links to that folder, so check the folder before you send it.");
-    }, 1500);
+    }, pdf ? 6000 : 1500);
     return filingOutcome;
   }).finally(() => {
     if (submitBtn) submitBtn.disabled = false;
@@ -14503,6 +14723,7 @@ function openSubReviewView(subId) {
   document.getElementById("subReviewStatus").value = subStatusForStamp(stampEl.value);
   fillResponseRecipients("sub", sub, selectedProject);
   renderCaAnswerReadyNote("sub", sub);
+  openCaPdfPanel("sub", sub);
   setStatus("subReviewStatusMsg", "", "");
   // Claude review panel — same pattern as openRfiResponseView.
   { const w = document.getElementById(_caWhyInputId("sub")); if (w) w.value = ""; }
@@ -14527,6 +14748,7 @@ async function submitSubReview() {
   const toList = parseEmailList(document.getElementById("subReviewTo")?.value).map(e => ({ email: e, name: "" }));
   const ccList = parseEmailList(document.getElementById("subReviewCc")?.value).map(e => ({ email: e, name: "" }));
   const submitBtn = document.getElementById("submitSubReviewBtn");
+  const pdfChoice = caPdfChoice("sub", sub.id, false);
   if (submitBtn) submitBtn.disabled = true;
   // See submitRfiResponse: scaffolded, keyed to the submittal, not the open email.
   await withFilingScaffold({
@@ -14536,7 +14758,7 @@ async function submitSubReview() {
     msgId:         "milestone:sub-review:" + sub.id,
     emailSubject:  `${sub.number} Review`,
   }, async () => {
-    const docxBlob = await buildSubReviewDocx({
+    const docxBlob = pdfChoice ? null : await buildSubReviewDocx({
       sub, project: selectedProject, comments, stamp, dateReturned, status: newStatus,
     });
 
@@ -14544,6 +14766,7 @@ async function submitSubReview() {
     let docxUploaded = true; // false when the cover sheet PUT to /OUT failed
     let outFolderError = "";  // why the OUT folder could not be made, if so
     let inFolderWebUrl = "";
+    let pdf = null;
     if (selectedProject?.projectFolderUrl) {
       const token = await getToken();
       const { driveId, libraryUrl: spLibUrl } = await resolveSpIdsFor(selectedProject);
@@ -14560,17 +14783,24 @@ async function submitSubReview() {
         const subRootPath = outPath.slice(0, -"/OUT".length);
         const inPath  = subRootPath + "/IN";
 
-        const safeName = `${(sub.number || "SUB").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-")}_Review.docx`;
-        const bytes = new Uint8Array(await docxBlob.arrayBuffer());
-        docxUploaded = !!(await uploadAttachmentToSharePoint(
-          driveId, token, outPath, safeName,
-          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-          bytes
-        ));
+        if (pdfChoice) {
+          pdf = await caBuildReturnPdf("sub", { ...sub, comments, stamp }, selectedProject, dateReturned, pdfChoice, driveId, outPath, "subReviewStatusMsg");
+        } else {
+          const safeName = `${(sub.number || "SUB").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/[\\/:*?"<>|]/g, "-")}_Review.docx`;
+          const bytes = new Uint8Array(await docxBlob.arrayBuffer());
+          docxUploaded = !!(await uploadAttachmentToSharePoint(
+            driveId, token, outPath, safeName,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            bytes
+          ));
+        }
 
         outFolderWebUrl = spLibUrl + "/" + outPath.split("/").map(encodeURIComponent).join("/");
         inFolderWebUrl  = spLibUrl + "/" + inPath.split("/").map(encodeURIComponent).join("/");
       } catch (e) {
+        // Nothing is recorded yet. A return that was to carry files must not
+        // be logged and drafted without them.
+        if (pdfChoice) throw new Error("No PDF was made and nothing was logged. " + humanizeError(e) + " Try again, or untick \"Make one PDF\" to log without it.");
         console.warn("[out-folder] not filed:", e.message);
         outFolderError = humanizeError(e);
         docxUploaded = false;
@@ -14585,6 +14815,7 @@ async function submitSubReview() {
         comments,
         dateReturned,
         status: newStatus,
+        ...(pdf ? { responseDoc: { at: new Date().toISOString(), by: myStaffIdentity().name, fileName: pdf.fileName, fileUrl: pdf.fileUrl, attached: pdf.attached, ...(pdf.stampedOn ? { stampPage: pdf.stampedOn } : {}) } } : {}),
         ...(SUB_OPEN_STATUSES.has(newStatus) ? {} : { answerReady: undefined }),
       } : s),
     }));
@@ -14593,7 +14824,7 @@ async function submitSubReview() {
 
     const filingOutcome = {
       sp_folder_url: outFolderWebUrl || null,
-      files:         docxUploaded ? [{ name: `${sub.number}_Review.docx`, verified: true, distributionKind: "save-sp" }] : [],
+      files:         docxUploaded ? [{ name: pdf ? pdf.fileName : `${sub.number}_Review.docx`, verified: true, distributionKind: "save-sp" }] : [],
       status:        outFolderWebUrl && docxUploaded ? "success" : "partial",
       error:         !outFolderWebUrl ? (outFolderError || "Submittal review logged without SharePoint upload") : (docxUploaded ? null : "Cover sheet DOCX did not upload to OUT"),
     };
@@ -14603,24 +14834,25 @@ async function submitSubReview() {
     const subjectLine = `${sub.number} Review · ${selectedProject.projectNumber || ""} · ${sub.description || ""}`.trim();
     const htmlBody = _buildSubReviewEmailHtml({
       sub, project: selectedProject, stamp, comments, dateReturned,
-      outFolderUrl: outFolderWebUrl, inFolderUrl: inFolderWebUrl,
+      outFolderUrl: pdf ? "" : outFolderWebUrl, inFolderUrl: pdf ? "" : inFolderWebUrl,
       status: newStatus,
     });
-    const draftOpened = openComposeDraft({ toList, ccList, subject: subjectLine, htmlBody });
+    const draft = caOpenReturnDraft({ toList, ccList, subject: subjectLine, htmlBody }, pdf);
 
     setStatus("subReviewStatusMsg", "success",
       `✓ ${sub.number} review logged (stamp: ${stamp})` +
-      (outFolderWebUrl ? (docxUploaded ? " · DOCX in /OUT" : " · ⚠ DOCX did not upload") : "") +
+      (pdf ? caPdfDoneText(pdf, draft) : outFolderWebUrl ? (docxUploaded ? " · DOCX in /OUT" : " · ⚠ DOCX did not upload") : "") +
       (outFolderError ? " · ⚠ Not filed to SharePoint: " + outFolderError : "") +
-      (draftOpened ? " · ✉️ Draft opened" : ""));
+      (!pdf && draft.opened ? " · ✉️ Draft opened" : ""));
 
     setTimeout(() => {
       try { refreshLoggedArtifactChips(); } catch {}
     try { refreshLinkToTargetDropdown(); } catch {}
       showView("mainView");
       // See submitRfiResponse: repeat a failed cover sheet where it stays.
+      if (pdf && !draft.attached) setStatus("actionStatus", "error", "⚠ " + sub.number + " review is logged and " + pdf.fileName + " is in the OUT folder, but it is NOT attached to the draft. Attach it before you send.");
       if (outFolderWebUrl && !docxUploaded) setStatus("actionStatus", "error", "⚠ " + sub.number + " review is logged, but the cover sheet did not upload to the OUT folder. The draft email links to that folder, so check the folder before you send it.");
-    }, 1500);
+    }, pdf ? 6000 : 1500);
     return filingOutcome;
   }).finally(() => {
     if (submitBtn) submitBtn.disabled = false;
