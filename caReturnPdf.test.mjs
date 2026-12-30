@@ -97,3 +97,17 @@ test("the pane loads the files it needs and uses them on both buttons", () => {
   for (const s of ['id="rfiPdfPanel"', 'id="subPdfPanel"']) assert.ok(html.includes(s), s);
   for (const s of ['caPdfChoice("rfi"', 'caPdfChoice("sub"', 'caBuildReturnPdf("rfi"', 'caBuildReturnPdf("sub"']) assert.ok(src.includes(s), s);
 });
+
+test("a saved PDF is offered in the draft for a day, then not", () => {
+  const fn = n => { const a = src.indexOf("function " + n + "("); return src.slice(a, src.indexOf("\n}", a) + 2); };
+  const store = {};
+  const localStorage = { getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };
+  const { save, read } = new Function("localStorage", 'const CA_PDF_PENDING_KEY = "k";' + fn("caPendingPdfRead") + fn("caPendingPdfSave") +
+    "return { save: caPendingPdfSave, read: caPendingPdfRead };")(localStorage);
+  assert.equal(read(), null);
+  save({ driveId: "d", itemId: "i", fileName: "RFI-020 Response.pdf" });
+  assert.equal(read().name, "RFI-020 Response.pdf");
+  store.k = JSON.stringify({ ...JSON.parse(store.k), at: Date.now() - 25 * 3600 * 1000 });
+  assert.equal(read(), null);
+  assert.ok(html.includes('id="returnPdfAttachBtn"'));
+});
