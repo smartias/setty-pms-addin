@@ -12825,7 +12825,9 @@ function caBumpHighWater(project, type, number) {
   return hw;
 }
 // Review period per project (the PMS fields), with the firm defaults.
-function caDueDays(project, kind) {
+// A resubmittal (rev > 0) only has its corrections to check: shorter period.
+function caDueDays(project, kind, rev) {
+  if (kind !== "rfi" && rev > 0) return +(project && project.resubmittalDueDays) || 5;
   return kind === "rfi" ? (+(project && project.rfiDueDays) || 5) : (+(project && project.submittalDueDays) || 10);
 }
 // A stamp that sends the submittal back means the ball is in the contractor's court.
@@ -14332,7 +14334,7 @@ async function doSaveSub() {
         fromSub: (document.getElementById("subFromSub")?.value || "").trim(),
         receivedVia,
         dateReceived: received.toISOString().slice(0, 10),
-        dueDate: dueEntered || addBizDays(received, caDueDays(freshProject, "submittal")),
+        dueDate: dueEntered || addBizDays(received, caDueDays(freshProject, "submittal", portalRecordFields("submittal", receivedVia).resubNumber)),
         status: "Received",
         stamp: "—", resubNumber: 0,
         notes: notesField,
