@@ -255,6 +255,7 @@ function applyComposeModeUiGuard() {
   const saveRowCaption = document.querySelector(".save-row-caption");
   if (saveRow)        saveRow.style.display        = compose ? "none" : "";
   if (saveRowCaption) saveRowCaption.style.display = compose ? "none" : "";
+  renderPendingReturnPdf();
 }
 // ── Pin hint banner ──────────────────────────────────────────────────────────
 // The pane is far more useful pinned (it follows the user from email to email),
@@ -382,6 +383,10 @@ function setupEventListeners() {
   if (submitRfiResp) submitRfiResp.onclick = submitRfiResponse;
   const submitSubRev = document.getElementById("submitSubReviewBtn");
   if (submitSubRev) submitSubRev.onclick = submitSubReview;
+  const pdfAttachBtn = document.getElementById("returnPdfAttachBtn");
+  if (pdfAttachBtn) pdfAttachBtn.onclick = () => { void attachPendingReturnPdf(); };
+  const pdfAttachNo = document.getElementById("returnPdfAttachDismiss");
+  if (pdfAttachNo) pdfAttachNo.onclick = caPendingPdfClear;
   const rfiReadyBtn = document.getElementById("rfiAnswerReadyBtn");
   if (rfiReadyBtn) rfiReadyBtn.onclick = () => handCaAnswerToCa("rfi");
   const subReadyBtn = document.getElementById("subAnswerReadyBtn");
@@ -14079,6 +14084,7 @@ async function caBuildReturnPdf(kind, item, project, date, choice, driveId, outP
     type: kind === "rfi" ? "rfi" : "submittal", item, project, date, me: myStaffIdentity(), staff,
     driveId, outPath, picks: choice.picks, stamp: choice.stamp,
   });
+  made.driveId = driveId;
   // Outlook fetches the attachment itself, from SharePoint's short-lived link.
   if (made.size <= window.CaReturnPdf.ATTACH_MAX_BYTES) {
     try {
@@ -14089,9 +14095,77 @@ async function caBuildReturnPdf(kind, item, project, date, choice, driveId, outP
   return made;
 }
 
+// The draft Outlook opens often arrives without the PDF: it only takes an
+// attachment link of up to 2,048 characters, and SharePoint's download links
+// run longer. So the PDF is remembered, and the pane in the draft shows a
+// button that hands Outlook the file itself. Kept for a day, one at a time.
+const CA_PDF_PENDING_KEY = "pmsPendingReturnPdf";
+function caPendingPdfRead() {
+  try {
+    const p = JSON.parse(localStorage.getItem(CA_PDF_PENDING_KEY) || "null");
+    return p && p.driveId && p.itemId && p.name && Date.now() - p.at < 24 * 3600 * 1000 ? p : null;
+  } catch { return null; }
+}
+function caPendingPdfSave(pdf) {
+  try { localStorage.setItem(CA_PDF_PENDING_KEY, JSON.stringify({ driveId: pdf.driveId, itemId: pdf.itemId, name: pdf.fileName, at: Date.now() })); }
+  catch { /* the person attaches it from SharePoint instead */ }
+}
+function caPendingPdfClear() {
+  try { localStorage.removeItem(CA_PDF_PENDING_KEY); } catch { /* it expires */ }
+  const box = document.getElementById("returnPdfAttach");
+  if (box) box.style.display = "none";
+}
+
+// The button, in a draft only. A draft that already carries the file does not
+// get offered it again.
+function renderPendingReturnPdf() {
+  const box = document.getElementById("returnPdfAttach");
+  if (!box) return;
+  const pending = caPendingPdfRead();
+  const item = Office.context.mailbox && Office.context.mailbox.item;
+  if (!pending || !item || !isComposeMode()) { box.style.display = "none"; return; }
+  const show = () => {
+    document.getElementById("returnPdfAttachBtn").textContent = "📎 Attach " + pending.name;
+    setStatus("returnPdfAttachStatus", "", "");
+    box.style.display = "";
+  };
+  if (!item.getAttachmentsAsync) { show(); return; }
+  item.getAttachmentsAsync(res => {
+    const has = res && res.status === Office.AsyncResultStatus.Succeeded && (res.value || []).some(a => a.name === pending.name);
+    if (has) box.style.display = "none"; else show();
+  });
+}
+
+async function attachPendingReturnPdf() {
+  const pending = caPendingPdfRead();
+  // The draft being written NOW, captured before the awaits.
+  const item = Office.context.mailbox && Office.context.mailbox.item;
+  if (!pending || !item || !isComposeMode()) return;
+  const btn = document.getElementById("returnPdfAttachBtn");
+  if (btn) btn.disabled = true;
+  setStatus("returnPdfAttachStatus", "info", "⏳ Attaching…");
+  try {
+    if (typeof item.addFileAttachmentFromBase64Async !== "function") throw new Error("this Outlook cannot attach it from the pane");
+    const meta = await graphFetch("GET", "/drives/" + pending.driveId + "/items/" + pending.itemId + "?$select=id,@microsoft.graph.downloadUrl");
+    const url = meta && meta["@microsoft.graph.downloadUrl"];
+    if (!url) throw new Error("SharePoint gave no download link");
+    const res = await fetch(url);   // pre-authenticated link: no Authorization header
+    if (!res.ok) throw new Error("download HTTP " + res.status);
+    const b64 = spAttachBase64(new Uint8Array(await res.arrayBuffer()));
+    await spAttachOfficeCall(cb => item.addFileAttachmentFromBase64Async(b64, pending.name, { isInline: false }, cb));
+    caPendingPdfClear();
+    setStatus("actionStatus", "success", "✓ Attached " + pending.name + ". Open it and check it before you send.");
+  } catch (e) {
+    setStatus("returnPdfAttachStatus", "error", "Couldn't attach it: " + String((e && e.message) || e) + ". Use 📎 Attach from SharePoint, or drag it into the draft from the OUT folder.");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 // The draft, with the PDF on it when there is one. If Outlook refuses the
 // attachment the draft still opens, and the status line says to attach it.
 function caOpenReturnDraft(draft, pdf) {
+  if (pdf) caPendingPdfSave(pdf);
   if (pdf?.downloadUrl && openComposeDraft({ ...draft, attachments: [{ type: "file", name: pdf.fileName, url: pdf.downloadUrl }] })) {
     return { opened: true, attached: true };
   }
@@ -14102,7 +14176,7 @@ function caPdfDoneText(pdf, draft) {
   return " · " + pdf.fileName + " saved in /OUT" +
     (pdf.attached.length ? " with " + pdf.attached.length + " file" + (pdf.attached.length === 1 ? "" : "s") + " behind the cover" : " (cover page only)") +
     (draft.attached ? " · ✉️ Draft opened: check the PDF is attached and opens before you send"
-      : " · ⚠ The PDF is NOT attached to the draft: attach it from the OUT folder before you send");
+      : " · ⚠ The PDF is not on the draft yet: open the Setty pane in the draft and press 📎 Attach");
 }
 
 // Submit the response: make the PDF (or the DOCX cover sheet), upload it to the RFI's /OUT folder,
@@ -14261,7 +14335,7 @@ async function submitRfiResponse() {
       showView("mainView");
       // This view is about to disappear, so a failed cover sheet is repeated
       // on the main view where it stays.
-      if (pdf && !draft.attached) setStatus("actionStatus", "error", "⚠ " + rfi.number + " response is logged and " + pdf.fileName + " is in the OUT folder, but it is NOT attached to the draft. Attach it before you send.");
+      if (pdf && !draft.attached) setStatus("actionStatus", "error", "⚠ " + rfi.number + " response is logged and " + pdf.fileName + " is saved, but it is not on the draft yet. Open the Setty pane in the draft and press 📎 Attach before you send.");
       if (outFolderWebUrl && !docxUploaded) setStatus("actionStatus", "error", "⚠ " + rfi.number + " response is logged, but the cover sheet did not upload to the OUT folder. The draft email links to that folder, so check the folder before you send it.");
     }, pdf ? 6000 : 1500);
     return filingOutcome;
@@ -14850,7 +14924,7 @@ async function submitSubReview() {
     try { refreshLinkToTargetDropdown(); } catch {}
       showView("mainView");
       // See submitRfiResponse: repeat a failed cover sheet where it stays.
-      if (pdf && !draft.attached) setStatus("actionStatus", "error", "⚠ " + sub.number + " review is logged and " + pdf.fileName + " is in the OUT folder, but it is NOT attached to the draft. Attach it before you send.");
+      if (pdf && !draft.attached) setStatus("actionStatus", "error", "⚠ " + sub.number + " review is logged and " + pdf.fileName + " is saved, but it is not on the draft yet. Open the Setty pane in the draft and press 📎 Attach before you send.");
       if (outFolderWebUrl && !docxUploaded) setStatus("actionStatus", "error", "⚠ " + sub.number + " review is logged, but the cover sheet did not upload to the OUT folder. The draft email links to that folder, so check the folder before you send it.");
     }, pdf ? 6000 : 1500);
     return filingOutcome;

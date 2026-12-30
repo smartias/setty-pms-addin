@@ -8,7 +8,7 @@
   <meta http-equiv="Pragma" content="no-cache"/>
   <meta http-equiv="Expires" content="0"/>
   <title>Setty PMS</title>
-  <script>window.__appVersion = "2026-12-30-return-pdf-b";</script>
+  <script>window.__appVersion = "2026-12-30-return-pdf-attach";</script>
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
   <script src="msal-browser-4.30.0.min.js"></script>
   <!-- Which Microsoft sign-in the pane uses: Outlook's own account, or its popup. -->
@@ -1228,6 +1228,12 @@
     <span class="msg">🔐 You're signed out of Setty PMS. Filing and saving won't work until you sign in.</span>
     <button type="button" id="settyAuthBannerBtn">Sign in</button>
   </div>
+  <!-- In a draft: the response PDF waiting to be attached (renderPendingReturnPdf). -->
+  <div id="returnPdfAttach" style="display:none;margin-bottom:12px;">
+    <button type="button" class="btn btn-blue" id="returnPdfAttachBtn" style="word-break:break-all;">📎 Attach the response PDF</button>
+    <div class="btn-caption">The PDF you just made. <a href="#" id="returnPdfAttachDismiss" onclick="return false;">Not this draft, remove the button</a></div>
+    <div id="returnPdfAttachStatus" class="status-msg"></div>
+  </div>
   <!-- Pin reminder — shown until dismissed, or until ItemChanged fires
        (ItemChanged only fires while the pane is pinned, so receiving one
        doubles as "user already pinned" detection — see markPanePinned()). -->
@@ -1976,6 +1982,6 @@
   stale JS until the WebView2 cache naturally expires.
 -->
 <datalist id="caCompanyList"></datalist>
-<script src="taskpane.js?v=2026-12-30-return-pdf-b"></script>
+<script src="taskpane.js?v=2026-12-30-return-pdf-attach"></script>
 </body>
 </html>
