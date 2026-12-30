@@ -359,8 +359,8 @@ function setupEventListeners() {
   document.getElementById("fuReloadBtn").onclick = () => fuLoadAndRender();
   document.getElementById("fuKind").onchange = fuKindChanged;
   document.getElementById("newActionItemBtn").onclick = () => { prefillActionItem(); showView("actionItemView"); };
-  document.getElementById("logRfiBtn").onclick       = () => { prefillRfi(); showView("rfiView"); };
-  document.getElementById("logSubBtn").onclick       = () => { prefillSub(); showView("subView"); };
+  document.getElementById("logRfiBtn").onclick       = () => { const n = goToCaLogProject(); prefillRfi(); showView("rfiView"); if (n) setStatus("rfiStatus", "info", n); };
+  document.getElementById("logSubBtn").onclick       = () => { const n = goToCaLogProject(); prefillSub(); showView("subView"); if (n) setStatus("subStatus", "info", n); };
   document.getElementById("noteBack").onclick    = () => showView("mainView");
   document.getElementById("actionItemBack").onclick = () => showView("mainView");
   { const g = id => document.getElementById(id);
@@ -5439,6 +5439,18 @@ function renderJobcard(project) {
 
   el.innerHTML = rows.join("");
   el.style.display = rows.length ? "block" : "none";
+}
+
+// One job split over two records: project.caLogProjectId (set on the PMS
+// Overview tab) names the one that holds the RFI and submittal log. Opening
+// either log form switches to it first. Returns what to tell the person.
+function goToCaLogProject() {
+  const from = selectedProject;
+  const home = from && from.caLogProjectId ? getProjectById(from.caLogProjectId) : null;
+  if (!home || home.id === from.id) return "";
+  setSelectedProject(home, true);
+  const name = p => p.projectNumber || p.name || "";
+  return "Switched to " + name(home) + ": RFIs and submittals for " + name(from) + " are logged there.";
 }
 
 function setSelectedProject(project, persistForEmail = false) {
