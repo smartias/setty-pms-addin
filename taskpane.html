@@ -8,7 +8,7 @@
   <meta http-equiv="Pragma" content="no-cache"/>
   <meta http-equiv="Expires" content="0"/>
   <title>Setty PMS</title>
-  <script>window.__appVersion = "2026-12-30-return-pdf";</script>
+  <script>window.__appVersion = "2026-12-30-return-pdf-b";</script>
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
   <script src="msal-browser-4.30.0.min.js"></script>
   <!-- Which Microsoft sign-in the pane uses: Outlook's own account, or its popup. -->
@@ -804,6 +804,9 @@
     .pdf-panel input[type="number"] { width: 52px; }
     .pdf-panel select { width: auto; }
     .pdf-stamp { font-size: 12px; margin-left: 20px; }
+    /* Between the two ways to finish: issue it yourself, or hand it to CA */
+    .or-divider { display: flex; align-items: center; gap: 10px; margin: 16px 0; font-size: 22px; font-weight: 800; color: var(--text); }
+    .or-divider::before, .or-divider::after { content: ""; flex: 1; border-top: 2px solid var(--border-strong); }
     .project-search-wrapper { position: relative; margin-bottom: 8px; }
     .project-search-wrapper input { margin-bottom: 0; }
     #projectDropdown {
@@ -1828,8 +1831,9 @@
   <input type="text" id="rfiResponseCc" placeholder="optional"/>
   <div id="rfiPdfPanel" class="pdf-panel"></div>
   <div id="rfiResponseStatusMsg" class="status-msg"></div>
-  <button class="btn btn-blue" id="submitRfiResponseBtn">Log response</button>
+  <button class="btn btn-blue" id="submitRfiResponseBtn">Log and Generate Response</button>
   <div class="btn-caption">Saves the response, puts it in the RFI's OUT folder, and opens the draft email for you to check and send.</div>
+  <div class="or-divider">OR</div>
   <button class="btn btn-green" id="rfiAnswerReadyBtn">✓ Answer ready — hand to CA</button>
   <div class="btn-caption">Use this instead when CA issues it. Saves your response and emails the CA group; the status stays open and nothing goes to the contractor.</div>
   <div id="rfiAnswerReadyNote" class="btn-caption" style="color:var(--success);font-weight:600;"></div>
@@ -1867,8 +1871,9 @@
   <input type="text" id="subReviewCc" placeholder="optional"/>
   <div id="subPdfPanel" class="pdf-panel"></div>
   <div id="subReviewStatusMsg" class="status-msg"></div>
-  <button class="btn btn-purple" id="submitSubReviewBtn">Log review</button>
+  <button class="btn btn-purple" id="submitSubReviewBtn">Log and Generate Review</button>
   <div class="btn-caption">Saves the stamp and comments, puts the return in the submittal's OUT folder, and opens the draft email for you to check and send.</div>
+  <div class="or-divider">OR</div>
   <button class="btn btn-green" id="subAnswerReadyBtn">✓ Answer ready — hand to CA</button>
   <div class="btn-caption">Use this instead when CA issues it. Saves your stamp and comments and emails the CA group; the status stays open and nothing goes to the contractor.</div>
   <div id="subAnswerReadyNote" class="btn-caption" style="color:var(--success);font-weight:600;"></div>
@@ -1971,6 +1976,6 @@
   stale JS until the WebView2 cache naturally expires.
 -->
 <datalist id="caCompanyList"></datalist>
-<script src="taskpane.js?v=2026-12-30-return-pdf"></script>
+<script src="taskpane.js?v=2026-12-30-return-pdf-b"></script>
 </body>
 </html>
