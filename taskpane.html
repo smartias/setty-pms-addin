@@ -8,7 +8,7 @@
   <meta http-equiv="Pragma" content="no-cache"/>
   <meta http-equiv="Expires" content="0"/>
   <title>Setty PMS</title>
-  <script>window.__appVersion = "2026-12-30-log-sent-returns";</script>
+  <script>window.__appVersion = "2026-12-31-suite-colours";</script>
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
   <script src="msal-browser-4.30.0.min.js"></script>
   <!-- Which Microsoft sign-in the pane uses: Outlook's own account, or its popup. -->
@@ -58,7 +58,8 @@
        celebration, then browser-cached. -->
   <style>
     /* Fluent-light palette — designed to feel native inside Outlook.
-       Setty red (#C00000) is reserved as a logo accent only, not a UI color. */
+       The header follows the Setty PMS suite logo: navy, with a blue-to-teal
+       accent. The firm's red is for client documents, not this pane. */
     :root {
       --bg:           #ffffff;
       --surface:      #faf9f8;
@@ -68,16 +69,17 @@
       --text:         #242424;
       --text-soft:    #616161;
       --text-faint:   #8a8886;
-      --primary:      #0f6cbd;
-      --primary-hov:  #115ea3;
-      --primary-soft: #eaf3fb;
+      --primary:      #0a6bd6;
+      --primary-hov:  #0857b0;
+      --primary-soft: #e8f2fc;
       --success:      #107c10;
       --success-bg:   #dff6dd;
       --warn:         #8a4f00;
       --warn-bg:      #fff4ce;
       --error:        #c50f1f;
       --error-bg:     #fde7e9;
-      --setty-red:    #C00000;
+      --suite-navy:   #0b1e4a;
+      --suite-grad:   linear-gradient(90deg, #0a6bd6, #10b5a0);
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -95,13 +97,22 @@
       gap: 8px;
       margin-bottom: 14px;
       padding-bottom: 10px;
-      border-bottom: 2px solid var(--setty-red);
+      border-bottom: 2px solid;
+      border-image: var(--suite-grad) 1;
     }
     .header-logo {
       font-size: 15px;
-      font-weight: 700;
-      color: var(--setty-red);
+      font-weight: 800;
+      color: var(--suite-navy);
       letter-spacing: 0.5px;
+    }
+    .header-logo i {
+      font-style: italic;
+      background: var(--suite-grad);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      padding-right: 2px;
     }
     .header-sub {
       font-size: 11px;
@@ -582,7 +593,7 @@
     #creditsOverlay.show { display: flex; }
     .credits-card {
       background: #fff;
-      border-top: 4px solid var(--setty-red);
+      border-top: 4px solid #0a6bd6;
       border-radius: 10px;
       padding: 22px 26px;
       max-width: 280px;
@@ -593,7 +604,7 @@
     .credits-title {
       font-size: 18px;
       font-weight: 800;
-      color: var(--setty-red);
+      color: var(--suite-navy);
       letter-spacing: 1.5px;
     }
     .credits-tagline {
@@ -1193,7 +1204,7 @@
 <div id="signInView">
   <div class="header">
     <div>
-      <div class="header-logo">SETTY PMS</div>
+      <div class="header-logo">SETTY <i>PMS</i></div>
       <div class="header-sub">Project Intelligence Suite</div>
     </div>
   </div>
@@ -1982,6 +1993,6 @@
   stale JS until the WebView2 cache naturally expires.
 -->
 <datalist id="caCompanyList"></datalist>
-<script src="taskpane.js?v=2026-12-30-log-sent-returns"></script>
+<script src="taskpane.js?v=2026-12-31-suite-colours"></script>
 </body>
 </html>
